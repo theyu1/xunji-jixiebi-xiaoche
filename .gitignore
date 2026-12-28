@@ -1,0 +1,31 @@
+# Keil MDK-ARM build artifacts & local IDE state
+MDK-ARM/AGV_CP1_CP2_V4Native_StartFix2_CP1Diag/
+MDK-ARM/DebugConfig/
+MDK-ARM/RTE/
+*.uvguix.*
+*.lst
+*.map
+*.o
+*.d
+*.crf
+*.dep
+*.axf
+*.htm
+*.lnp
+*.sct
+*.bak
+*.scvd
+*.log
+
+# STM32CubeMX local cache
+.mxproject
+
+# Python / K230 cache
+__pycache__/
+*.pyc
+*.pyo
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
