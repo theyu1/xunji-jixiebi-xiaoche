@@ -267,6 +267,9 @@ uint8_t ArmDrv_MoveCyl(float yaw_deg, float r_mm, float z_mm, uint16_t rpm, uint
     if (!g_arm.ready) return 0U;
     if (!solve_ik_cyl(yaw_deg, r_mm, z_mm, &tgt)) return 0U;
 
+    /* 每次抓放前先清大小臂堵转保护，防止 385mm 远伸满力矩后偶发保护锁死 */
+    emm_clear_clog(ARM_ID_LOW);
+    emm_clear_clog(ARM_ID_HIGH);
     emm_pos_abs(ARM_ID_ROT,  calc_dir(tgt.rot_deg,         ARM_INV_ROT),  rpm, acc, deg_to_pulses(tgt.rot_deg),         1U);
     emm_pos_abs(ARM_ID_LOW,  calc_dir(tgt.low_deg,         ARM_INV_LOW),  rpm, acc, deg_to_pulses(tgt.low_deg),         1U);
     emm_pos_abs(ARM_ID_HIGH, calc_dir(tgt.high_deg - 90.0f,ARM_INV_HIGH), rpm, acc, deg_to_pulses(tgt.high_deg - 90.0f),1U);
@@ -324,6 +327,13 @@ void ArmDrv_Update(uint32_t now)
         if (s_qhead == s_qtail && (int32_t)(now - s_boot_wait_ms) >= 0) {
             switch (s_boot_step) {
             case 1U:
+                /* 上电同步复位夹爪至张开位 (90°)，与三轴回零并行执行不增加启动时间 */
+                HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
+                s_grip_enabled = 1U;
+                grip_hw_angle(GRIP_OPEN_DEG);
+                s_grip_target  = GRIP_OPEN_DEG;
+                s_grip_active  = 0U;
+
                 emm_clear_clog(ARM_ID_ROT);
                 emm_clear_clog(ARM_ID_LOW);
                 emm_clear_clog(ARM_ID_HIGH);

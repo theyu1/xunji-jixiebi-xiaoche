@@ -20,6 +20,7 @@ static uint32_t          s_last_rx_ms, s_last_cmd_ms;
 
 /* PD 控制内部状态（参考 dipan3：50 ms 滑动趋势微分 + 连续软死区 + 物理角速度阻尼） */
 static int32_t  s_err_filt_x10, s_err_hist[5], s_derr_filt, s_pid_out;
+static int16_t  s_last_err;
 static int8_t   s_last_dir;
 static uint8_t  s_was_lost;
 static uint32_t s_lost_ms;
@@ -55,11 +56,17 @@ static void rx_clear_err(UART_HandleTypeDef *huart)
 }
 static void rx_arm(void)
 {
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     if (huart4.RxState == HAL_UART_STATE_READY || (UART4->CR1 & USART_CR1_RXNEIE) == 0U) {
-        if (huart4.RxState != HAL_UART_STATE_READY) (void)HAL_UART_AbortReceive(&huart4);
+        if (huart4.RxState != HAL_UART_STATE_READY) {
+            huart4.RxState = HAL_UART_STATE_READY;
+        }
+        huart4.Lock = HAL_UNLOCKED;
         rx_clear_err(&huart4);
         (void)HAL_UART_Receive_IT(&huart4, &s_rx_byte, 1U);
     }
+    if (!primask) __enable_irq();
 }
 
 /* 解析 8-LP 数字量帧（仅接受 $D 帧，兼容 $D,x1:0,...,x8:0# 及 $D,0,0,1,...#） */
@@ -100,7 +107,10 @@ static void decode_frame(const uint8_t *buf, uint8_t len, uint32_t now)
         }
         g_line.mask           = mask;
         g_line.active_cnt     = cnt;
+        g_line.cluster_cnt    = clusters;
         g_line.all_black      = (mask == 0xFFU) ? 1U : 0U;
+        g_line.is_crossbar    = (clusters == 1U && cnt >= 7U &&
+                                 (mask & 0x03U) != 0U && (mask & 0xC0U) != 0U) ? 1U : 0U;
         g_line.line_lost      = (mask == 0x00U) ? 1U : 0U;
         g_line.is_single_line = (clusters == 1U && cnt >= 1U && cnt <= 6U) ? 1U : 0U;
         g_line.error          = (cnt > 0U) ? (int16_t)(wsum / (int32_t)cnt) : 0;
@@ -164,9 +174,7 @@ void LineDrv_Update(uint32_t now)
                      (uint32_t)(now - s_last_rx_ms) <= LINE_UART_TIMEOUT_MS) ? 1U : 0U;
 
     if (huart4.RxState == HAL_UART_STATE_READY ||
-        (UART4->CR1 & USART_CR1_RXNEIE) == 0U ||
-        (UART4->SR & (USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE)) != 0U) {
-        rx_clear_err(&huart4);
+        (UART4->CR1 & USART_CR1_RXNEIE) == 0U) {
         rx_arm();
     }
 
@@ -182,12 +190,87 @@ void LineDrv_ResetPid(void)
     s_err_filt_x10 = 0;
     s_derr_filt    = 0;
     s_pid_out      = 0;
+    s_last_err     = 0;
     s_was_lost     = 0U;
     s_lost_ms      = 0U;
     for (i = 0U; i < 5U; i++) s_err_hist[i] = 0;
 }
 
+/* 居中 / 左缘 / 右缘误差选择（移植自实车验证通过的 line_sensor.c 边沿追踪） */
+static int16_t select_mode_error(uint8_t mask, uint8_t cnt, uint8_t cnum,
+                                 Line_TrackMode_t mode, int16_t prev_err)
+{
+    uint8_t starts[4], ends[4], cn = 0U, in_r = 0U, i, sel = 0U;
+    int16_t centers[4];
+
+    if (mode == LINE_MODE_CENTER && cnum <= 1U) {
+        return g_line.error;
+    }
+
+    for (i = 0U; i < 8U; i++) {
+        if (mask & (1U << i)) {
+            if (!in_r && cn < 4U) { starts[cn] = i; ends[cn] = i; in_r = 1U; }
+            else if (in_r)        { ends[cn] = i; }
+        } else if (in_r) {
+            int32_t s = 0; uint8_t k;
+            for (k = starts[cn]; k <= ends[cn]; k++) s += s_weights[k];
+            centers[cn] = (int16_t)(s / (int32_t)(ends[cn] - starts[cn] + 1U));
+            cn++; in_r = 0U;
+        }
+    }
+    if (in_r && cn < 4U) {
+        int32_t s = 0; uint8_t k;
+        for (k = starts[cn]; k <= ends[cn]; k++) s += s_weights[k];
+        centers[cn] = (int16_t)(s / (int32_t)(ends[cn] - starts[cn] + 1U));
+        cn++;
+    }
+    if (cn == 0U) return prev_err;
+
+    if (cn >= 2U) {
+        if (mode == LINE_MODE_LEFT_EDGE)       sel = 0U;
+        else if (mode == LINE_MODE_RIGHT_EDGE) sel = (uint8_t)(cn - 1U);
+        else {
+            int32_t best = 10000;
+            for (i = 0U; i < cn; i++) {
+                int32_t d = abs32((int32_t)centers[i] - (int32_t)prev_err);
+                if (d < best) { best = d; sel = i; }
+            }
+        }
+    }
+
+    if (mode == LINE_MODE_LEFT_EDGE) {
+        uint8_t st = starts[sel], en = ends[sel];
+        int16_t e;
+        if (cn == 1U && cnt >= 7U)                           e = -35;
+        else if (cn == 1U && cnt == 6U && en == 7U && st <= 2U) e = (st <= 1U) ? -35 : -28;
+        else if (st == 0U && en <= 1U)                       e = -35;
+        else if (st == 0U)                                   e = -28;
+        else                                                 e = (int16_t)clamp32((int32_t)s_weights[st] + 10, -35, 35);
+        if (cn >= 2U && e > -25) e = -25;
+        return e;
+    }
+
+    if (mode == LINE_MODE_RIGHT_EDGE) {
+        uint8_t st = starts[sel], en = ends[sel];
+        int16_t e;
+        if (en == 7U && st >= 6U) e = 35;
+        else if (en == 7U)        e = 30;
+        else                      e = (int16_t)clamp32((int32_t)s_weights[en] - 10, -35, 35);
+        if (cn >= 2U && en >= 6U && e < 25) e = 25;
+        if (cn >= 2U && en == 7U)           e = 35;
+        return e;
+    }
+
+    return centers[sel];
+}
+
 int32_t LineDrv_FollowStep(int32_t base_speed, uint8_t approach)
+{
+    return LineDrv_FollowStepEx(base_speed, approach, LINE_MODE_CENTER, 0);
+}
+
+int32_t LineDrv_FollowStepEx(int32_t base_speed, uint8_t approach,
+                             Line_TrackMode_t mode, int8_t pref_lost_dir)
 {
     int32_t err, abs_e, eff, abs_eff, p_term, d_term, yaw_damp = 0, out, wz, vx;
     int32_t fl, fr, rl, rr;
@@ -197,18 +280,19 @@ int32_t LineDrv_FollowStep(int32_t base_speed, uint8_t approach)
         return 0;
     }
 
-    /* 全白丢线：沿上次偏出方向温和寻线，超 2.5s 停轮等待恢复（绝不永久锁死） */
+    /* 全白丢线：沿上次偏出方向(或优先切线方向)温和寻线，超 2.5s 停轮等待恢复 */
     if (g_line.line_lost) {
+        int8_t ldir = (pref_lost_dir != 0) ? pref_lost_dir : s_last_dir;
         s_lost_ms += AGV_LOOP_MS;
         s_was_lost = 1U;
         if (s_lost_ms >= TRACK_LOST_STOP_MS) {
             Chassis_Stop();
             return 0;
         }
-        if (s_last_dir > 0) {
+        if (ldir > 0) {
             Chassis_Drive4(TRACK_LOST_OUTER, TRACK_LOST_INNER, TRACK_LOST_OUTER, TRACK_LOST_INNER);
             return (TRACK_LOST_OUTER - TRACK_LOST_INNER) / 2;
-        } else if (s_last_dir < 0) {
+        } else if (ldir < 0) {
             Chassis_Drive4(TRACK_LOST_INNER, TRACK_LOST_OUTER, TRACK_LOST_INNER, TRACK_LOST_OUTER);
             return (TRACK_LOST_INNER - TRACK_LOST_OUTER) / 2;
         } else {
@@ -220,7 +304,19 @@ int32_t LineDrv_FollowStep(int32_t base_speed, uint8_t approach)
     }
 
     s_lost_ms = 0U;
-    err = clamp32((int32_t)g_line.error, -35, 35);
+
+    /* 居中模式非进站态遇到宽交叉口/重压横杠(>=7路)：平稳保直穿过，防微分冲击 */
+    if (mode == LINE_MODE_CENTER && !approach && g_line.active_cnt >= 7U) {
+        int32_t spd = (base_speed * 85) / 100;
+        int32_t l = spd, r = spd;
+        Chassis_StraightHold(&l, &r);
+        Chassis_Drive4(l, r, l, r);
+        return 0;
+    }
+
+    err = clamp32((int32_t)select_mode_error(g_line.mask, g_line.active_cnt,
+                                             g_line.cluster_cnt, mode, s_last_err), -35, 35);
+    s_last_err = (int16_t)err;
     if (s_was_lost) {
         uint8_t hi;
         s_was_lost = 0U;

@@ -38,6 +38,7 @@ void    Chassis_OnRxError(UART_HandleTypeDef *huart);
 
 void    Chassis_Drive4(int32_t fl, int32_t fr, int32_t rl, int32_t rr);
 void    Chassis_DriveRaw4(int32_t fl, int32_t fr, int32_t rl, int32_t rr); /* 点刹直发，不经斜坡 */
+void    Chassis_Strafe(int32_t vy); /* 麦轮纯横向平移：vy>0 向右横移，vy<0 向左横移 */
 void    Chassis_Stop(void);
 void    Chassis_MecanumMix(int32_t vx, int32_t wz, int32_t *fl, int32_t *fr, int32_t *rl, int32_t *rr);
 void    Chassis_StraightHold(int32_t *left, int32_t *right);

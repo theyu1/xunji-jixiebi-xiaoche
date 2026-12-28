@@ -58,11 +58,17 @@ static void rx_clear_err(UART_HandleTypeDef *huart)
 
 static void rx_arm(void)
 {
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     if (huart1.RxState == HAL_UART_STATE_READY || (USART1->CR1 & USART_CR1_RXNEIE) == 0U) {
-        if (huart1.RxState != HAL_UART_STATE_READY) (void)HAL_UART_AbortReceive(&huart1);
+        if (huart1.RxState != HAL_UART_STATE_READY) {
+            huart1.RxState = HAL_UART_STATE_READY;
+        }
+        huart1.Lock = HAL_UNLOCKED;
         rx_clear_err(&huart1);
         (void)HAL_UART_Receive_IT(&huart1, &s_rx_byte, 1U);
     }
+    if (!primask) __enable_irq();
 }
 
 void Vision_Init(void)
@@ -163,9 +169,7 @@ void Vision_Update(uint32_t now)
 {
     /* 1. 串口自愈 */
     if (huart1.RxState == HAL_UART_STATE_READY ||
-        (USART1->CR1 & USART_CR1_RXNEIE) == 0U ||
-        (USART1->SR & (USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE)) != 0U) {
-        rx_clear_err(&huart1);
+        (USART1->CR1 & USART_CR1_RXNEIE) == 0U) {
         rx_arm();
     }
 

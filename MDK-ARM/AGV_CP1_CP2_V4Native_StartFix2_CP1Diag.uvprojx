@@ -416,6 +416,11 @@
               <FilePath>..\Core\Src\agv_app.c</FilePath>
             </File>
             <File>
+              <FileName>vl53l0x.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\vl53l0x.c</FilePath>
+            </File>
+            <File>
               <FileName>main.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/main.c</FilePath>

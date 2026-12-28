@@ -381,7 +381,10 @@ _PROGRESS = {
     0x8D: "TRACK TO CP1",
     0x8E: "TRACK TO CP2",
     0x8F: "ARM / VISION WORK",
-    0x90: "DONE / HOLD",
+    0x90: "DONE / PARKED",
+    0x91: "CENTER ROAD",
+    0x92: "CP4 DROP OFF",
+    0x93: "TO PARK",
 }
 _BLUE = (55, 165, 255)
 _AMBER = (255, 174, 35)

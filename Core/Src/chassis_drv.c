@@ -89,11 +89,17 @@ static void rx_clear_err(UART_HandleTypeDef *huart)
 }
 static void rx_arm(void)
 {
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     if (huart6.RxState == HAL_UART_STATE_READY || (USART6->CR1 & USART_CR1_RXNEIE) == 0U) {
-        if (huart6.RxState != HAL_UART_STATE_READY) (void)HAL_UART_AbortReceive(&huart6);
+        if (huart6.RxState != HAL_UART_STATE_READY) {
+            huart6.RxState = HAL_UART_STATE_READY;
+        }
+        huart6.Lock = HAL_UNLOCKED;
         rx_clear_err(&huart6);
         (void)HAL_UART_Receive_IT(&huart6, &s_rx_byte, 1U);
     }
+    if (!primask) __enable_irq();
 }
 
 static void parse_reset(void)
@@ -354,11 +360,9 @@ void Chassis_Update(uint32_t now)
     g_chassis.enc_online = (g_chassis.rx_frames > 0U &&
                             (uint32_t)(now - s_last_rx_ms) <= CHASSIS_ENC_TIMEOUT_MS) ? 1U : 0U;
 
-    /* 自愈：保证 RXNEIE 永不关闭 */
+    /* 自愈：保证 RXNEIE 永不关闭（临界区保护，不与正在收帧的 ISR 抢锁） */
     if (huart6.RxState == HAL_UART_STATE_READY ||
-        (USART6->CR1 & USART_CR1_RXNEIE) == 0U ||
-        (USART6->SR & (USART_SR_ORE | USART_SR_FE | USART_SR_NE | USART_SR_PE)) != 0U) {
-        rx_clear_err(&huart6);
+        (USART6->CR1 & USART_CR1_RXNEIE) == 0U) {
         rx_arm();
     }
 
@@ -391,19 +395,22 @@ static void stall_update(int32_t fl, int32_t fr, int32_t rl, int32_t rr)
     if (abs32(rl) > mx) mx = abs32(rl);
     if (abs32(rr) > mx) mx = abs32(rr);
 
-    if (!g_chassis.enc_online || mx < 180) {
+    if (!g_chassis.enc_online || mx < 160) {
         g_chassis.stall_ms = 0U; g_chassis.stall_boost = 0; return;
     }
     if (g_chassis.enc_fresh && g_chassis.enc_abs_sum >= 6) {
-        g_chassis.stall_ms = 0U; g_chassis.stall_boost = 0; return;
+        /* 破静摩擦转起来后平缓撤力，避免瞬间掉回低速再次趴窝 */
+        g_chassis.stall_ms = 0U;
+        g_chassis.stall_boost = (g_chassis.stall_boost > 25) ? (int16_t)(g_chassis.stall_boost - 25) : 0;
+        return;
     }
     if (g_chassis.enc_abs_sum <= 3) {
         if (g_chassis.stall_ms < 60000U) g_chassis.stall_ms += AGV_LOOP_MS;
-        if (g_chassis.stall_ms >= 1500U) {
-            g_chassis.stall_boost = 100;
+        if (g_chassis.stall_ms >= 4000U) {
+            g_chassis.stall_boost = 120;
         } else if (g_chassis.stall_ms >= 80U) {
             int32_t steps = (int32_t)((g_chassis.stall_ms - 80U) / 40U) + 1;
-            g_chassis.stall_boost = (int16_t)clamp32(steps * 45, 0, 200);
+            g_chassis.stall_boost = (int16_t)clamp32(steps * 50, 0, 260);
         }
     }
 }
@@ -460,6 +467,12 @@ void Chassis_DriveRaw4(int32_t fl, int32_t fr, int32_t rl, int32_t rr)
     g_chassis.cmd[0] = fl; g_chassis.cmd[1] = fr;
     g_chassis.cmd[2] = rl; g_chassis.cmd[3] = rr;
     send_pwm_packet(fl, fr, rl, rr);
+}
+
+void Chassis_Strafe(int32_t vy)
+{
+    /* X 型麦轮纯横向平移：FL=+vy, FR=-vy, RL=-vy, RR=+vy */
+    Chassis_Drive4(vy, -vy, -vy, vy);
 }
 
 void Chassis_Stop(void)
