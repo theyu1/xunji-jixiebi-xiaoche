@@ -22,6 +22,8 @@ typedef struct {
     int32_t  enc_abs_sum;      /* 本新帧三轮脉冲绝对值和 */
     int32_t  yaw_rate_mms;     /* 滤波后的物理轮差角速度 (mm/s, 正=右转) */
     int32_t  total_dist_ticks; /* 总前行脉冲 */
+    int32_t  signed_fwd_ticks; /* 累计有符号前行脉冲（含 CP2 后退与点刹） */
+    int32_t  signed_yaw_ticks; /* 累计有符号轮差脉冲 */
     int32_t  ref_ticks;        /* CP1->CP2 1261mm 基准脉冲 */
     int32_t  cmd[4];           /* 当前斜坡后逻辑指令 FL/FR/RL/RR */
     int16_t  fr_dyn_trim;      /* 右前轮直道自适应残余补偿 */

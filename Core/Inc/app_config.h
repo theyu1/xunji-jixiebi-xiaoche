@@ -10,7 +10,7 @@
 /* ======================== 1. 任务与模式配置 ======================== */
 #define AGV_CAR_MODE              2U    /* 1U=小车1(上方产线)，2U=小车2(下方产线)，均走通道1，支持运行期安全切换 */
 #define AGV_WAIT_WEB_START        1U    /* 1=上电后在起点静止等待网页选定模式并点击发车, 0=压起点黑框直接自动发车 */
-#define AGV_ENABLE_POST_CP2       0U    /* 1=启用CP2之后完整地图(走中间路->放料->停车位), 0=仅测到CP2抓完停 */
+#define AGV_ENABLE_POST_CP2       1U    /* 原 0U -> 1U：启用 CP2->CP3->中间直道->CP4放料->终点停车 */
 #define AGV_LOOP_MS               10U   /* 主控制周期 10 ms (100 Hz) */
 
 /* ======================== 2. 亚博四路底盘驱动 (USART6: PC6/PC7) ======================== */
@@ -48,7 +48,7 @@
 #define TRACK_LEAVE_BOX_SPEED     660   /* 脱离起点黑框直行速度 */
 #define TRACK_LEAVE_BOX_MAX_MS    750U  /* 脱离起点框最长直行保护 */
 #define TRACK_CRUISE_SPEED        560   /* 正常巡航速度 */
-#define TRACK_TURN90_SPEED        420   /* 原 460 -> 420（实效约 1.35x） */
+#define TRACK_TURN90_SPEED        380   /* 原 420 -> 380（1850 标尺下仍比原 V1 快约 1.22x，过 R300 弯更稳） */
 #define TRACK_APPROACH_SPEED      300   /* 原 360 -> 300（实效约 1.23x，保压杠精度） */
 #define TRACK_DEPART_SPEED        620   /* 离站脱杠直行速度 */
 #define TRACK_DEPART_MAX_MS       950U  /* 离站最长直行时间 */
@@ -74,6 +74,7 @@
 
 /* 里程计与横杠检查点 */
 #define TRACK_ODO_REF_MM          1261  /* CP1->CP2 基准距离 (mm) */
+#define TRACK_ODO_CP2_BAR_MIN_MM  860   /* CP1 之后至少前行 860mm 才武装 CP2 横杠，杜绝弯中斜压误停 */
 #define TRACK_ODO_DEFAULT_TICKS   5460  /* 未标定前的默认脉冲/1261mm 标尺 */
 #define TRACK_TURN90_YAW_MM       180   /* 90° 弯物理轮差阈值 (mm) */
 #define TRACK_TURN90_WZ_ACCUM     2400  /* 编码器离线时的转向积分兜底 */
@@ -97,8 +98,8 @@
 #define TRACK_POST_GATE_GUARD_MS  450U  /* 编码器离线时过完障碍物后的短屏蔽时间 (ms) */
 #define TRACK_EXIT_PEEL_FAST      840   /* CP3.5 主动切锁线外侧轮速度 (‰) */
 #define TRACK_EXIT_PEEL_REV       (-400)/* CP3.5 主动切锁线内侧轮反转 (‰) */
-#define TRACK_CP3_STOP_MS         500U  /* CP3 横杠短停时间 (ms) */
-#define TRACK_CP35_STOP_MS        500U  /* CP3.5(出口节点)短停时间 (ms) */
+#define TRACK_CP3_STOP_MS         200U  /* 原 500U -> 200U */
+#define TRACK_CP35_STOP_MS        200U  /* 原 500U -> 200U */
 #define TRACK_ODO_YMERGE_MIN_MM   350   /* CP2->CP3 过弯后开始识别 Y 汇合口的最小里程 (mm) */
 #define TRACK_ODO_POST_YMERGE_MM  100   /* 过 Y 口后再行 100mm 切居中慢速对正 CP3 */
 #define TRACK_ODO_CP2_TO_CP3_MM   820   /* 未见 Y 口时的对正 CP3 兜底里程 (mm) */

@@ -215,10 +215,11 @@ static uint8_t service_crossbar_square(void)
         }
         return 0U;
     }
-    if (s_sq_ms > 0U) {
-        /* 摆正过程中脱离横杠边缘，立刻刹停绝不漏站 */
+    if (s_sq_ms >= 30U) {
+        /* 连续摆正至少 30ms 后脱离横杠边缘才判压杠刹停，彻底过滤 1~2 帧斜压瞬态毛刺 */
         return 1U;
     }
+    s_sq_ms = 0U;
     s_cnt_a = 0U;
     return 0U;
 }
@@ -279,6 +280,15 @@ static uint8_t update_turn90_check(int32_t wz)
         if (iabs32(s_turn_wz_acc) >= TRACK_TURN90_WZ_ACCUM) return 1U;
     }
     return 0U;
+}
+
+static uint8_t cp2_bar_armed(uint32_t now, uint32_t fallback_ms)
+{
+    if (s_cp1_odo_valid && g_chassis.odo_valid) {
+        return ((g_chassis.total_dist_ticks - s_cp1_dist_ticks) >=
+                Chassis_MmToTicks(TRACK_ODO_CP2_BAR_MIN_MM)) ? 1U : 0U;
+    }
+    return ((uint32_t)(now - s_state_at) >= fallback_ms) ? 1U : 0U;
 }
 
 static uint8_t cp2_travel_limited(void)
@@ -955,7 +965,8 @@ void AgvApp_Step10ms(uint32_t now)
             }
         } else {
             /* 出 90° 弯立即切入慢速高增益进站拉正模式，留足直道距离摆正车身！ */
-            if ((uint32_t)(now - s_turn90_at) >= 150U && (g_line.is_crossbar || s_sq_ms > 0U)) {
+            if (cp2_bar_armed(now, 400U) && (uint32_t)(now - s_turn90_at) >= 150U &&
+                (g_line.is_crossbar || s_sq_ms > 0U)) {
                 if (service_crossbar_square()) {
                     if (s_cp1_odo_valid && g_chassis.odo_valid) {
                         Chassis_CalibrateRef(g_chassis.total_dist_ticks - s_cp1_dist_ticks);
@@ -981,7 +992,8 @@ void AgvApp_Step10ms(uint32_t now)
 
     case ST_TO_CP2:
         if (g_line.is_single_line && s_cnt_b < 5U) s_cnt_b++;
-        if (s_cnt_b >= 2U && (uint32_t)(now - s_state_at) >= 80U && (g_line.is_crossbar || s_sq_ms > 0U)) {
+        if (cp2_bar_armed(now, 250U) && s_cnt_b >= 2U &&
+            (uint32_t)(now - s_state_at) >= 80U && (g_line.is_crossbar || s_sq_ms > 0U)) {
             if (service_crossbar_square()) {
                 if (s_cp1_odo_valid && g_chassis.odo_valid) {
                     Chassis_CalibrateRef(g_chassis.total_dist_ticks - s_cp1_dist_ticks);
@@ -992,6 +1004,7 @@ void AgvApp_Step10ms(uint32_t now)
             break;
         } else {
             s_cnt_a = 0U;
+            s_sq_ms = 0U;
         }
         (void)LineDrv_FollowStep(TRACK_APPROACH_SPEED, 1U);
         break;
@@ -1047,7 +1060,7 @@ void AgvApp_Step10ms(uint32_t now)
     case ST_CP2_TO_CP3: {
         uint32_t pms = (uint32_t)(now - s_state_at);
         Line_TrackMode_t mode = LINE_MODE_CENTER;
-        int32_t spd = TRACK_CRUISE_SPEED;
+        int32_t spd = TRACK_TURN90_SPEED;
         uint8_t appr = 0U;
         uint8_t ready_center = 0U;
         uint8_t fork_recent, sharp_err;
@@ -1367,7 +1380,7 @@ void AgvApp_Step10ms(uint32_t now)
     }
 
     case ST_TO_PARK: {
-        int32_t wz = LineDrv_FollowStep(s_turn90_done ? TRACK_APPROACH_SPEED : TRACK_CRUISE_SPEED,
+        int32_t wz = LineDrv_FollowStep(s_turn90_done ? TRACK_APPROACH_SPEED : TRACK_TURN90_SPEED,
                                         s_turn90_done);
         if (!s_turn90_done) {
             if (update_turn90_check(wz)) {

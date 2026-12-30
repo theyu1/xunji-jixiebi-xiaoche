@@ -187,6 +187,11 @@ static uint32_t estimate_ms(Arm_Joints_t from, Arm_Joints_t to, uint16_t rpm)
     return tx_overhead + ARM_MOTION_MARGIN_MS + (uint32_t)ceilf(motor_deg * 1000.0f / (6.0f * (float)rpm));
 }
 
+static int16_t round_deg_i16(float deg)
+{
+    return (int16_t)(deg + (deg >= 0.0f ? 0.5f : -0.5f));
+}
+
 /* ======================== 夹爪 PWM 硬件输出 ======================== */
 static void grip_hw_angle(uint8_t deg)
 {
@@ -210,6 +215,8 @@ void ArmDrv_Init(void)
     s_grip_active = 0U;
     s_grip_enabled = 0U;
     g_arm.grip_deg = GRIP_OPEN_DEG;
+    g_arm.low_deg  = 0;
+    g_arm.high_deg = 90;
 }
 
 void ArmDrv_StartBootInit(uint32_t now)
@@ -283,7 +290,9 @@ uint8_t ArmDrv_MoveCyl(float yaw_deg, float r_mm, float z_mm, uint16_t rpm, uint
 
     s_move_done_ms = now + estimate_ms(s_cur_j, tgt, rpm);
     s_cur_j = tgt;
-    g_arm.yaw_deg = (int16_t)(tgt.rot_deg + (tgt.rot_deg >= 0.0f ? 0.5f : -0.5f));
+    g_arm.yaw_deg  = (int16_t)(tgt.rot_deg + (tgt.rot_deg >= 0.0f ? 0.5f : -0.5f));
+    g_arm.low_deg  = round_deg_i16(tgt.low_deg);
+    g_arm.high_deg = round_deg_i16(tgt.high_deg);
     s_move_active = 1U;
     g_arm.busy = 1U;
     return 1U;
@@ -374,9 +383,11 @@ void ArmDrv_Update(uint32_t now)
                 break;
             default:
                 s_cur_j.rot_deg = 0.0f; s_cur_j.low_deg = 0.0f; s_cur_j.high_deg = 90.0f;
-                g_arm.yaw_deg = 0;
-                g_arm.ready   = 1U;
-                s_boot_step   = 0U;
+                g_arm.yaw_deg  = 0;
+                g_arm.low_deg  = 0;
+                g_arm.high_deg = 90;
+                g_arm.ready    = 1U;
+                s_boot_step    = 0U;
                 break;
             }
         }

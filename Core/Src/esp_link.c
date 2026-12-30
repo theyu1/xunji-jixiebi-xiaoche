@@ -8,6 +8,7 @@
 #include "esp_link.h"
 #include "usart.h"
 #include "agv_app.h"
+#include "arm_drv.h"
 #include "chassis_drv.h"
 #include "line_drv.h"
 #include "vl53l0x.h"
@@ -16,7 +17,7 @@
 #define ERX_SIZE            128U
 #define ERX_MASK            (ERX_SIZE - 1U)
 #define ESP_CMD_MAX         32U
-#define ESP_STAT_PERIOD_MS  200U
+#define ESP_STAT_PERIOD_MS  50U
 
 static volatile uint8_t s_ring[ERX_SIZE];
 static volatile uint8_t s_head, s_tail;
@@ -58,15 +59,14 @@ static char *put_i32(char *dst, int32_t v)
     return dst;
 }
 
-static void uart2_send(const char *buf, uint16_t len)
+static char     s_tx_buf[168];
+static uint16_t s_tx_len;
+static uint16_t s_tx_pos;
+
+static void uart2_tx_pump(void)
 {
-    uint32_t t0 = HAL_GetTick();
-    uint16_t i;
-    for (i = 0U; i < len; i++) {
-        while ((USART2->SR & USART_SR_TXE) == 0U) {
-            if ((uint32_t)(HAL_GetTick() - t0) >= 7U) return; /* 115200波特，给扩展状态帧留出余量 */
-        }
-        USART2->DR = (uint8_t)buf[i];
+    while (s_tx_pos < s_tx_len && (USART2->SR & USART_SR_TXE) != 0U) {
+        USART2->DR = (uint8_t)s_tx_buf[s_tx_pos++];
     }
 }
 
@@ -145,8 +145,9 @@ static void parse_byte(uint8_t c)
 
 static void send_status(void)
 {
-    char buf[128];
-    char *p = buf;
+    char *p;
+    if (s_tx_pos < s_tx_len) return;
+    p = s_tx_buf;
 
     p = put_str(p, "$STAT,");
     p = put_i32(p, (int32_t)g_agv.car_mode);
@@ -189,10 +190,25 @@ static void send_status(void)
     p = put_i32(p, g_agv.cp2_goal_cx);
     *p++ = ',';
     p = put_i32(p, g_agv.cp2_yaw_x10);
+    /* 数字孪生扩展字段 21..26 */
+    *p++ = ',';
+    p = put_i32(p, Chassis_TicksToMm(g_chassis.signed_fwd_ticks));
+    *p++ = ',';
+    p = put_i32(p, Chassis_TicksToMm(g_chassis.signed_yaw_ticks));
+    *p++ = ',';
+    p = put_i32(p, (int32_t)g_arm.yaw_deg);
+    *p++ = ',';
+    p = put_i32(p, (int32_t)g_arm.low_deg);
+    *p++ = ',';
+    p = put_i32(p, (int32_t)g_arm.high_deg);
+    *p++ = ',';
+    p = put_i32(p, (int32_t)g_arm.grip_deg);
     *p++ = '#';
     *p++ = '\n';
 
-    uart2_send(buf, (uint16_t)(p - buf));
+    s_tx_len = (uint16_t)(p - s_tx_buf);
+    s_tx_pos = 0U;
+    uart2_tx_pump();
 }
 
 void EspLink_Init(void)
@@ -201,6 +217,8 @@ void EspLink_Init(void)
     s_tail       = 0U;
     s_cmd_len    = 0U;
     s_in_cmd     = 0U;
+    s_tx_len     = 0U;
+    s_tx_pos     = 0U;
     s_report_now = 1U;
     s_last_tx_ms = HAL_GetTick() - ESP_STAT_PERIOD_MS;
     rx_arm();
@@ -208,6 +226,7 @@ void EspLink_Init(void)
 
 void EspLink_Update(uint32_t now)
 {
+    uart2_tx_pump();
     rx_arm();
 
     while (s_tail != s_head) {
@@ -216,7 +235,8 @@ void EspLink_Update(uint32_t now)
         parse_byte(c);
     }
 
-    if (s_report_now || (uint32_t)(now - s_last_tx_ms) >= ESP_STAT_PERIOD_MS) {
+    if (s_tx_pos >= s_tx_len &&
+        (s_report_now || (uint32_t)(now - s_last_tx_ms) >= ESP_STAT_PERIOD_MS)) {
         s_report_now = 0U;
         s_last_tx_ms = now;
         send_status();

@@ -30,3 +30,8 @@ __pycache__/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Web Twin & ESP32 build artifacts
+web_twin/node_modules/
+web_twin/dist/
+ESP32/.pio/

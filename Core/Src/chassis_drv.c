@@ -335,6 +335,8 @@ static void update_odometry(uint32_t now)
     }
 
     if (d_fwd > 0) g_chassis.total_dist_ticks += d_fwd;
+    g_chassis.signed_fwd_ticks += d_fwd;
+    g_chassis.signed_yaw_ticks += d_yaw;
     g_chassis.last_d_fwd  = d_fwd;
     g_chassis.last_d_yaw  = d_yaw;
     g_chassis.enc_abs_sum = abs32(raw_d[0]) + abs32(raw_d[1]) + abs32(raw_d[2]);

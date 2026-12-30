@@ -22,6 +22,8 @@ typedef struct {
     uint8_t  busy;        /* 1=正在执行机械臂或夹爪动作 */
     uint8_t  grip_deg;    /* 当前夹爪设定角度 */
     int16_t  yaw_deg;     /* 当前逻辑底座角度 */
+    int16_t  low_deg;     /* 当前逻辑大臂角度 (deg, 0°=竖直向上) */
+    int16_t  high_deg;    /* 当前逻辑小臂角度 (deg, 90°=水平向前) */
     uint8_t  tx_pending;  /* 非阻塞发送队列待发条数 */
 } Arm_State_t;
 

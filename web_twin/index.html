@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AGV 智慧物流 3D 数字孪生系统</title>
+</head>
+<body>
+  <div id="viewport"></div>
+  <div id="dropOverlay" class="drop-overlay">释放以导入 .glb 模型（名称含 arena 替换场地，否则替换小车）</div>
+
+  <!-- 顶部工业大屏 HUD -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <div class="brand-title">AGV 3D 数字孪生监控台</div>
+        <div class="brand-sub">STM32F407 · ESP32-S3 · Three.js 60FPS</div>
+      </div>
+    </div>
+
+    <div class="top-status">
+      <div id="connPill" class="pill pill-mock"><span class="dot"></span><span id="connText">离线演示模式</span></div>
+      <div class="state-chip">
+        <span id="stateCode" class="state-code">#01</span>
+        <span id="stateName" class="state-name">等待压起点黑框</span>
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <div class="seg-group" title="数据源切换">
+        <button id="btnModeMock" class="seg-btn active" type="button">离线演示</button>
+        <button id="btnModeEsp" class="seg-btn" type="button">实车联机</button>
+      </div>
+      <div class="seg-group" title="快捷视角 (快捷键 1/2/3/4)">
+        <button data-cam="top" class="seg-btn cam-btn" type="button">1 全景</button>
+        <button data-cam="iso" class="seg-btn cam-btn active" type="button">2 大屏</button>
+        <button data-cam="follow" class="seg-btn cam-btn" type="button">3 跟随</button>
+        <button data-cam="arm" class="seg-btn cam-btn" type="button">4 机械臂</button>
+      </div>
+      <button id="btnToggleHud" class="icon-btn" type="button" title="折叠/展开侧栏">折叠面板</button>
+    </div>
+  </header>
+
+  <!-- 左侧遥测浮层 -->
+  <aside id="leftHud" class="hud-panel hud-left">
+    <div class="panel-sec">
+      <div class="sec-head">
+        <span>实时遥测</span>
+        <span id="hudCarTag" class="mini-badge c1">小车 1 · 上方产线</span>
+      </div>
+      <div class="kv-grid">
+        <div class="kv">
+          <div class="k">目标颜色</div>
+          <div id="valColor" class="v">--</div>
+        </div>
+        <div class="kv">
+          <div class="k">激光 / 闸杆</div>
+          <div id="valGate" class="v">--</div>
+        </div>
+        <div class="kv">
+          <div class="k">8路循迹</div>
+          <div id="valLine" class="v">--</div>
+        </div>
+        <div class="kv">
+          <div class="k">底盘编码器</div>
+          <div id="valEnc" class="v">--</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel-sec">
+      <div class="sec-head"><span>CP2 视觉闭环对正</span><span id="valCp2Phase" class="muted">--</span></div>
+      <div class="kv-grid">
+        <div class="kv">
+          <div class="k">工位 / 锚点</div>
+          <div id="valSlot" class="v">--</div>
+        </div>
+        <div class="kv">
+          <div class="k">偏航补偿</div>
+          <div id="valYawComp" class="v">0.0°</div>
+        </div>
+        <div class="kv wide">
+          <div class="k">位移 / 目标 cx</div>
+          <div id="valAlign" class="v">0 mm | cx 0 / 360</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel-sec">
+      <div class="sec-head"><span>数字孪生 7 轴信号</span><span id="valFps" class="muted">60 FPS</span></div>
+      <div class="kv-grid">
+        <div class="kv wide">
+          <div class="k">底盘位姿 (X / Y / θ)</div>
+          <div id="valPose" class="v mono">X 0 | Y 1400 | θ 0°</div>
+        </div>
+        <div class="kv wide">
+          <div class="k">机械臂 (Base / Big / Small / Grip)</div>
+          <div id="valArm" class="v mono">B 0° | L 90° | S 0° | G 0</div>
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        <button id="btnClearTrail" class="btn-sm" type="button">清除轨迹尾迹</button>
+        <button id="btnToggleArena" class="btn-sm" type="button">隐藏/显示默认场地</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 右侧折叠控制栏 -->
+  <aside id="rightHud" class="hud-panel hud-right">
+    <!-- 离线演示控制 -->
+    <div id="mockPanel" class="panel-sec">
+      <div class="sec-head"><span>离线演示引擎 (Mock)</span><span class="mini-badge mock">本地模拟</span></div>
+      <div class="btn-row">
+        <button id="btnMockCar1" class="btn-sm active" type="button">小车 1</button>
+        <button id="btnMockCar2" class="btn-sm" type="button">小车 2</button>
+        <button id="btnMockRestart" class="btn-sm primary" type="button">重新跑图</button>
+      </div>
+      <div class="btn-row" style="margin-top:6px">
+        <button data-color="1" class="btn-sm mock-col active" type="button">红块</button>
+        <button data-color="2" class="btn-sm mock-col" type="button">绿块</button>
+        <button data-color="3" class="btn-sm mock-col" type="button">蓝块</button>
+      </div>
+      <div class="btn-row" style="margin-top:6px">
+        <button data-spd="0.5" class="btn-sm mock-spd" type="button">0.5x</button>
+        <button data-spd="1" class="btn-sm mock-spd active" type="button">1x</button>
+        <button data-spd="2" class="btn-sm mock-spd" type="button">2x</button>
+        <button id="btnMockGate" class="btn-sm" type="button">闸杆：自动</button>
+      </div>
+    </div>
+
+    <!-- 实车联机控制 -->
+    <div id="espPanel" class="panel-sec">
+      <div class="sec-head"><span>实车无线遥控 (ESP32)</span><span id="valRxCmds" class="muted">回执 0</span></div>
+      <div class="input-row">
+        <input id="inpEspUrl" type="text" value="" placeholder="留空走 Vite 代理 /api，或填 http://192.168.4.1" />
+        <button id="btnApplyEsp" class="btn-sm primary" type="button">应用</button>
+      </div>
+      <div class="btn-row" style="margin-top:8px">
+        <button id="btnCar1" class="btn-sm" type="button">小车 1</button>
+        <button id="btnCar2" class="btn-sm" type="button">小车 2</button>
+      </div>
+      <button id="btnStart" class="btn-act btn-start" type="button">确认发车 (START)</button>
+      <div class="btn-row" style="margin-top:6px">
+        <button id="btnReset" class="btn-act btn-reset" type="button">复位重启 (双击)</button>
+        <button id="btnEstop" class="btn-act btn-estop" type="button">紧急急停 (ESTOP)</button>
+      </div>
+    </div>
+
+    <!-- 模型导入与标定 -->
+    <div class="panel-sec">
+      <div class="sec-head"><span>3D 模型导入与坐标标定</span><span id="modelTag" class="muted">参数化模型</span></div>
+      <div class="btn-row">
+        <button id="btnLoadAgv" class="btn-sm primary" type="button">导入小车 .glb</button>
+        <button id="btnLoadArena" class="btn-sm" type="button">导入场地 .glb</button>
+        <button id="btnResetModels" class="btn-sm" type="button">恢复默认</button>
+      </div>
+      <input id="fileAgv" type="file" accept=".glb,.gltf" hidden />
+      <input id="fileArena" type="file" accept=".glb,.gltf" hidden />
+
+      <details class="calib-details">
+        <summary>坐标与缩放标定（自动保存）</summary>
+        <div class="calib-grid">
+          <label>X偏置(mm)<input id="calOx" type="number" step="10" value="0" /></label>
+          <label>Y偏置(mm)<input id="calOy" type="number" step="10" value="0" /></label>
+          <label>θ偏置(°)<input id="calTh" type="number" step="5" value="0" /></label>
+          <label>模型缩放<input id="calScale" type="number" step="0.001" value="1" /></label>
+          <label>车体Y抬高(m)<input id="calLift" type="number" step="0.01" value="0" /></label>
+          <label>车头朝向(°)<input id="calYawFix" type="number" step="90" value="0" /></label>
+        </div>
+        <div class="btn-row" style="margin-top:6px">
+          <button id="btnScaleMm" class="btn-sm" type="button">mm→m (0.001)</button>
+          <button id="btnCalReset" class="btn-sm" type="button">重置标定</button>
+        </div>
+      </details>
+
+      <details id="jointDetails" class="calib-details">
+        <summary>GLB 关节节点绑定（导入 .glb 后生效）</summary>
+        <div id="jointBindList" class="joint-list">
+          <div class="muted" style="font-size:12px">当前为内置参数化小车，导入 agv.glb 后可在此绑定各关节节点与旋转轴。</div>
+        </div>
+      </details>
+    </div>
+  </aside>
+
+  <div id="toast" class="toast"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
