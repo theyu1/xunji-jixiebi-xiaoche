@@ -14,10 +14,11 @@ typedef struct {
     uint8_t  status_token;  /* mode 0 时上报给 K230 显示的当前阶段码 (0x80..) */
     uint8_t  seen;          /* 1=450ms 内收到有效目标帧 */
     uint8_t  color;         /* 识别到的颜色 1/2/3 */
+    uint8_t  slot;          /* mode 4/5 识别到的工位号: 0=未识别, 1=画面左, 2=画面中, 3=画面右 */
     uint8_t  stable_cnt;    /* 连续一致帧计数 */
-    int16_t  dx;            /* mode 4/5 相对 REF_CX 的横向像素偏差 */
-    int16_t  dy;            /* mode 4/5 纵向像素偏差 */
-    int16_t  bw;            /* mode 4/5 色块宽度 (px) */
+    int16_t  dx;            /* mode 4/5 查询颜色的绝对cx，0表示被遮挡 */
+    int16_t  dy;            /* mode 4/5 单槽间距(px) */
+    int16_t  bw;            /* mode 4/5 左邻锚点色号，S1为自身 */
     uint32_t rx_frames;     /* 当前模式累计有效帧 */
     uint32_t last_rx_ms;
 } Vision_State_t;

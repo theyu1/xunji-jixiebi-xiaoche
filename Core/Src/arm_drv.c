@@ -220,7 +220,7 @@ void ArmDrv_StartBootInit(uint32_t now)
     g_arm.busy  = 1U;
 }
 
-void ArmDrv_EmergencyStop(void)
+void ArmDrv_StopHoldGrip(void)
 {
     uint8_t b_int[4] = { 0x00U, 0x9CU, 0x48U, EMM_CKSUM };
     uint8_t b_stp[5] = { 0x00U, 0xFEU, 0x98U, 0x00U, EMM_CKSUM };
@@ -230,9 +230,15 @@ void ArmDrv_EmergencyStop(void)
     s_grip_active = 0U;
     uart3_write_nolock(b_int, sizeof(b_int));
     uart3_write_nolock(b_stp, sizeof(b_stp));
-    ArmDrv_GripperRelax();
+    g_arm.tx_pending = 0U;
     g_arm.ready = 0U;
     g_arm.busy  = 0U;
+}
+
+void ArmDrv_EmergencyStop(void)
+{
+    ArmDrv_StopHoldGrip();
+    ArmDrv_GripperRelax();
 }
 
 uint8_t ArmDrv_TurnYaw(int16_t target_yaw_deg, uint32_t now)

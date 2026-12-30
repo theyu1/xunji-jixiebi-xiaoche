@@ -1,0 +1,9 @@
+﻿CP2停车测试工程（Keil5 + ST-Link）
+
+1. 保持工程目录完整，打开MDK-ARM\CP2_TestStop_STLink.uvprojx。
+2. 用现有ST-Link连接STM32主控并给目标板供电。注意上电或复位会执行机械臂回零。
+3. 在Keil中按F7编译，确认0错误后按F8下载。无需导入HEX或使用CubeProgrammer。
+4. 如未识别，打开Options for Target → Debug → ST-Link Debugger → Settings，选实际探头、Port设为SW，查看SW Device是否识别到芯片。Utilities中勾选Use Debug Driver。
+5. 下载校验成功后，如未运行，按一下主控复位键。网页选小车2，先测绿色。测试版从起点经CP1，到CP2执行抓取、收臂回正后停在状态28，不继续驶向CP3。夹爪保留闭合指令。实物是否夹起需现场观察。保护停车时为状态99。
+本工程只有停车版，AGV_ENABLE_POST_CP2为0U。ESP32和K230沿用原配程序。
+本机验证使用ARMCC5.06 update5和STM32F4xx_DFP 2.17.1，已核对AXF加载内容与此前通过仿真的停车版一致。未进行硬件烧录。

@@ -14,7 +14,7 @@ volatile Vision_State_t g_vision;
 static volatile uint8_t  s_ring[VRX_SIZE];
 static volatile uint8_t  s_head, s_tail;
 static uint8_t           s_rx_byte;
-static uint8_t           s_frame[15], s_used;
+static uint8_t           s_frame[16], s_used;
 static uint8_t           s_token, s_seq, s_got_seq, s_last_col;
 static uint32_t          s_last_tx_ms;
 
@@ -89,6 +89,7 @@ void Vision_SetMode(uint8_t mode, uint8_t color, uint32_t now)
     g_vision.mode       = mode;
     g_vision.req_color  = (mode >= 4U) ? color : 0U;
     g_vision.seen       = 0U;
+    g_vision.slot       = 0U;
     g_vision.stable_cnt = 0U;
     g_vision.rx_frames  = 0U;
     g_vision.dx         = 0;
@@ -129,37 +130,47 @@ void Vision_OnRxError(UART_HandleTypeDef *huart)
 
 static void accept_frame(uint32_t now)
 {
-    uint8_t m  = s_frame[2];
-    uint8_t c  = s_frame[3];
-    uint8_t t  = s_frame[4];
-    uint8_t q  = s_frame[5];
-    uint8_t st = s_frame[6];
-    int16_t x  = read_i16(7);
-    int16_t y  = read_i16(9);
-    int16_t z  = read_i16(11);
+    uint8_t m    = s_frame[2];
+    uint8_t c    = s_frame[3];
+    uint8_t t    = s_frame[4];
+    uint8_t q    = s_frame[5];
+    uint8_t st   = s_frame[6];
+    int16_t x    = read_i16(7);
+    int16_t y    = read_i16(9);
+    int16_t z    = read_i16(11);
+    uint8_t slot = s_frame[13];
 
     if (!m || m != g_vision.mode || t != s_token) return;
-    if (s_got_seq && q == s_seq) return;
+    /* 同一轮CP2查询只消费正向序号。错色、错槽和漏检不能重用旧坐标。 */
+    if (s_got_seq && (q == s_seq || (m >= 4U && (uint8_t)(q - s_seq) >= 128U))) return;
     s_seq = q; s_got_seq = 1U;
     g_vision.last_rx_ms = now;
     g_vision.rx_frames++;
 
-    if (st == 0U) {
+    if (st == 0U || (m >= 4U && (st != 1U || c != g_vision.req_color ||
+                                 slot < 1U || slot > 3U))) {
+        g_vision.dx = g_vision.dy = g_vision.bw = 0;
         g_vision.seen = 0U;
+        g_vision.slot = 0U;
         g_vision.stable_cnt = 0U;
         return;
     }
     if (m >= 4U) {
-        if (c != g_vision.req_color || x < -400 || x > 400 || z <= 0 || z > 640) return;
         g_vision.dx   = x;
         g_vision.dy   = y;
         g_vision.bw   = z;
-        g_vision.seen = 1U;
-        if (g_vision.stable_cnt < 10U) g_vision.stable_cnt++;
+        g_vision.slot = slot;
+        g_vision.seen = (slot >= 1U) ? 1U : 0U;
+        if (g_vision.seen) {
+            if (g_vision.stable_cnt < 10U) g_vision.stable_cnt++;
+        } else {
+            g_vision.stable_cnt = 0U;
+        }
     } else {
         if (c < 1U || c > 3U) return;
         if (s_last_col != c) { s_last_col = c; g_vision.stable_cnt = 0U; }
         g_vision.color = c;
+        g_vision.slot  = 0U;
         g_vision.seen  = 1U;
         if (g_vision.stable_cnt < 10U) g_vision.stable_cnt++;
     }
@@ -173,24 +184,25 @@ void Vision_Update(uint32_t now)
         rx_arm();
     }
 
-    /* 2. 解析收到的 AA 55 15字节帧 */
+    /* 2. 解析收到的 AA 55 16字节帧 (含 1B slot + 2B CRC16) */
     while (s_tail != s_head) {
         uint8_t b = s_ring[s_tail];
         s_tail = (uint8_t)((s_tail + 1U) & VRX_MASK);
         if (s_used == 0U && b != 0xAAU) continue;
         if (s_used == 1U && b != 0x55U) { s_used = (b == 0xAAU) ? 1U : 0U; continue; }
         s_frame[s_used++] = b;
-        if (s_used == 15U) {
-            uint16_t rx_crc = (uint16_t)((uint16_t)s_frame[13] | ((uint16_t)s_frame[14] << 8));
-            if (crc16_ccitt(s_frame + 2, 11U) == rx_crc) {
+        if (s_used == 16U) {
+            uint16_t rx_crc = (uint16_t)((uint16_t)s_frame[14] | ((uint16_t)s_frame[15] << 8));
+            if (crc16_ccitt(s_frame + 2, 12U) == rx_crc) {
                 accept_frame(now);
             }
             s_used = 0U;
         }
     }
 
-    if (g_vision.seen && (uint32_t)(now - g_vision.last_rx_ms) > 450U) {
+    if ((g_vision.seen || g_vision.slot != 0U) && (uint32_t)(now - g_vision.last_rx_ms) > 450U) {
         g_vision.seen = 0U;
+        g_vision.slot = 0U;
         g_vision.stable_cnt = 0U;
     }
 

@@ -110,7 +110,7 @@ static void decode_frame(const uint8_t *buf, uint8_t len, uint32_t now)
         g_line.cluster_cnt    = clusters;
         g_line.all_black      = (mask == 0xFFU) ? 1U : 0U;
         g_line.is_crossbar    = (clusters == 1U && cnt >= 7U &&
-                                 (mask & 0x03U) != 0U && (mask & 0xC0U) != 0U) ? 1U : 0U;
+                                 (mask == 0xFFU || mask == 0xFEU || mask == 0x7FU)) ? 1U : 0U;
         g_line.line_lost      = (mask == 0x00U) ? 1U : 0U;
         g_line.is_single_line = (clusters == 1U && cnt >= 1U && cnt <= 6U) ? 1U : 0U;
         g_line.error          = (cnt > 0U) ? (int16_t)(wsum / (int32_t)cnt) : 0;
@@ -240,25 +240,22 @@ static int16_t select_mode_error(uint8_t mask, uint8_t cnt, uint8_t cnum,
 
     if (mode == LINE_MODE_LEFT_EDGE) {
         uint8_t st = starts[sel], en = ends[sel];
-        int16_t e;
-        if (cn == 1U && cnt >= 7U)                           e = -35;
-        else if (cn == 1U && cnt == 6U && en == 7U && st <= 2U) e = (st <= 1U) ? -35 : -28;
-        else if (st == 0U && en <= 1U)                       e = -35;
-        else if (st == 0U)                                   e = -28;
-        else                                                 e = (int16_t)clamp32((int32_t)s_weights[st] + 10, -35, 35);
-        if (cn >= 2U && e > -25) e = -25;
-        return e;
+        uint8_t w  = (uint8_t)(en - st + 1U);
+        if (cn == 1U && w >= 4U) {
+            /* 宽黑区/分叉口尚未裂开时，严格取最左侧 2 路亮灯均值扣住左缘 */
+            return (int16_t)((s_weights[st] + s_weights[st + 1U]) / 2);
+        }
+        return centers[sel];
     }
 
     if (mode == LINE_MODE_RIGHT_EDGE) {
         uint8_t st = starts[sel], en = ends[sel];
-        int16_t e;
-        if (en == 7U && st >= 6U) e = 35;
-        else if (en == 7U)        e = 30;
-        else                      e = (int16_t)clamp32((int32_t)s_weights[en] - 10, -35, 35);
-        if (cn >= 2U && en >= 6U && e < 25) e = 25;
-        if (cn >= 2U && en == 7U)           e = 35;
-        return e;
+        uint8_t w  = (uint8_t)(en - st + 1U);
+        if (cn == 1U && w >= 4U) {
+            /* 宽黑区/分叉口尚未裂开时，严格取最右侧 2 路亮灯均值扣住右缘 */
+            return (int16_t)((s_weights[en] + s_weights[en - 1U]) / 2);
+        }
+        return centers[sel];
     }
 
     return centers[sel];
@@ -273,6 +270,7 @@ int32_t LineDrv_FollowStepEx(int32_t base_speed, uint8_t approach,
                              Line_TrackMode_t mode, int8_t pref_lost_dir)
 {
     int32_t err, abs_e, eff, abs_eff, p_term, d_term, yaw_damp = 0, out, wz, vx;
+    int32_t dz, kp_small;
     int32_t fl, fr, rl, rr;
 
     if (!g_line.online) {
@@ -325,25 +323,27 @@ int32_t LineDrv_FollowStepEx(int32_t base_speed, uint8_t approach,
         s_derr_filt = 0;
         s_pid_out /= 2;
     }
-    if (err > TRACK_ERR_DEADZONE)       s_last_dir = 1;
-    else if (err < -TRACK_ERR_DEADZONE) s_last_dir = -1;
+    dz = approach ? TRACK_APPROACH_DEADZONE : TRACK_ERR_DEADZONE;
+    kp_small = approach ? TRACK_APPROACH_KP_SMALL : TRACK_PID_KP_SMALL;
+
+    if (err > dz)       s_last_dir = 1;
+    else if (err < -dz) s_last_dir = -1;
 
     abs_e = abs32(err);
-    eff = (abs_e > TRACK_ERR_DEADZONE)
-          ? ((err > 0) ? (err - TRACK_ERR_DEADZONE) : (err + TRACK_ERR_DEADZONE)) : 0;
+    eff = (abs_e > dz) ? ((err > 0) ? (err - dz) : (err + dz)) : 0;
     abs_eff = abs32(eff);
 
     {
         uint8_t straight = (abs_e <= TRACK_PID_SOFT_THRESH) ? 1U : 0U;
-        int32_t soft_span = TRACK_PID_SOFT_THRESH - TRACK_ERR_DEADZONE;
-        int32_t ef_n = straight ? 30 : 55;
-        int32_t of_n = straight ? 32 : 68;
+        int32_t soft_span = TRACK_PID_SOFT_THRESH - dz;
+        int32_t ef_n = straight ? (approach ? 50 : 30) : 55;
+        int32_t of_n = straight ? (approach ? 55 : 32) : 68;
         int32_t kd   = straight ? TRACK_PID_KD_STRAIGHT : TRACK_PID_KD_TURN;
 
         if (abs_eff <= soft_span) {
-            p_term = TRACK_PID_KP_SMALL * eff;
+            p_term = kp_small * eff;
         } else {
-            int32_t mag = TRACK_PID_KP_SMALL * soft_span + TRACK_PID_KP_LARGE * (abs_eff - soft_span);
+            int32_t mag = kp_small * soft_span + TRACK_PID_KP_LARGE * (abs_eff - soft_span);
             p_term = (eff > 0) ? mag : -mag;
         }
 
@@ -387,8 +387,8 @@ int32_t LineDrv_FollowStepEx(int32_t base_speed, uint8_t approach,
         vx = clamp32(base_speed - (TRACK_TURN_SLOWDOWN * sl) / 100, TRACK_VX_MIN, base_speed);
     }
 
-    if (approach && g_line.is_single_line) {
-        wz = clamp32(wz, -vx, vx); /* 进站慢速纠偏不反接内轮 */
+    if (approach && g_line.is_single_line && abs_e <= 10) {
+        wz = clamp32(wz, -vx, vx); /* 仅在小偏差精调区限制内轮不反接，大偏差允许强差速快速拽正 */
     }
 
     Chassis_MecanumMix(vx, wz, &fl, &fr, &rl, &rr);
@@ -398,7 +398,7 @@ int32_t LineDrv_FollowStepEx(int32_t base_speed, uint8_t approach,
 
 void LineDrv_AlignStep(int16_t vx_permille)
 {
-    int32_t cmd = clamp32((int32_t)vx_permille, -380, 380);
+    int32_t cmd = clamp32((int32_t)vx_permille, -460, 460);
     if (cmd == 0) {
         Chassis_Stop();
         return;

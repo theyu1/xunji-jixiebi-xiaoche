@@ -20,6 +20,7 @@
 #include "chassis_drv.h"
 #include "line_drv.h"
 #include "vision_link.h"
+#include "esp_link.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -72,6 +73,7 @@ int main(void)
   MX_I2C1_Init();
   MX_USART3_UART_Init();
   MX_USART1_UART_Init();
+  MX_USART2_UART_Init();
   MX_TIM3_Init();
   MX_UART4_Init();
   MX_USART6_UART_Init();
@@ -143,6 +145,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
   if (huart->Instance == USART1)      Vision_OnRxCplt(huart);
+  else if (huart->Instance == USART2) EspLink_OnRxCplt(huart);
   else if (huart->Instance == UART4)  LineDrv_OnRxCplt(huart);
   else if (huart->Instance == USART6) Chassis_OnRxCplt(huart);
 }
@@ -150,6 +153,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
   if (huart->Instance == USART1)      Vision_OnRxError(huart);
+  else if (huart->Instance == USART2) EspLink_OnRxError(huart);
   else if (huart->Instance == UART4)  LineDrv_OnRxError(huart);
   else if (huart->Instance == USART6) Chassis_OnRxError(huart);
 }

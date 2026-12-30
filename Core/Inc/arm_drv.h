@@ -31,6 +31,7 @@ void    ArmDrv_Init(void);
 void    ArmDrv_Update(uint32_t now);
 void    ArmDrv_StartBootInit(uint32_t now); /* 非阻塞：解堵 -> 使能 -> 同步就近回零 -> 清逻辑零点 */
 void    ArmDrv_EmergencyStop(void);
+void    ArmDrv_StopHoldGrip(void); /* CP2中止在途动作时保持当前夹爪PWM */
 
 /* 单轴平滑转底座到指定角度 (0 / +90 / -90)，自动清堵转保护 */
 uint8_t ArmDrv_TurnYaw(int16_t target_yaw_deg, uint32_t now);

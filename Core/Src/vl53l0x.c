@@ -9,7 +9,8 @@
 #include "i2c.h"
 #include <string.h>
 
-#define VL53_I2C_TIMEOUT_MS         3U
+#define VL53_I2C_TIMEOUT_MS         8U
+#define VL53_STALL_TIMEOUT_MS       450U
 #define VL53_REG_SYSRANGE_START     0x00U
 #define VL53_REG_SYSTEM_SEQ_CFG     0x01U
 #define VL53_REG_GPIO_HV_MUX_CFG    0x84U
@@ -26,8 +27,60 @@ volatile VL53L0X_Status_t g_vl53l0x;
 static uint8_t  s_stop_variable;
 static uint32_t s_last_poll_ms;
 static uint32_t s_last_retry_ms;
+static uint32_t s_last_rx_ms;
 static uint8_t  s_obs_cnt;
 static uint8_t  s_clear_cnt;
+static uint8_t  s_need_bus_recover;
+
+/* STM32F4 I2C1 总线 9-SCL 脉冲解锁（防止电机/机械臂 EMI 导致 I2C_SR2_BUSY 永久锁死） */
+static void vl53_i2c_short_delay(void)
+{
+  volatile uint32_t n;
+  for (n = 0U; n < 80U; n++)
+  {
+    __NOP();
+  }
+}
+
+static void vl53_i2c1_recover(void)
+{
+  GPIO_InitTypeDef gpio = {0};
+  uint8_t i;
+
+  (void)HAL_I2C_DeInit(&hi2c1);
+
+  __HAL_RCC_GPIOB_CLK_ENABLE();
+  gpio.Pin   = GPIO_PIN_6 | GPIO_PIN_7;
+  gpio.Mode  = GPIO_MODE_OUTPUT_OD;
+  gpio.Pull  = GPIO_PULLUP;
+  gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+  HAL_GPIO_Init(GPIOB, &gpio);
+
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6 | GPIO_PIN_7, GPIO_PIN_SET);
+  vl53_i2c_short_delay();
+
+  /* 发 9 个 SCL 时钟释放被从机拉低的 SDA */
+  for (i = 0U; i < 9U; i++)
+  {
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+    vl53_i2c_short_delay();
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+    vl53_i2c_short_delay();
+  }
+
+  /* 补发一个 STOP 时序 (SCL=1 时 SDA 0->1) */
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
+  vl53_i2c_short_delay();
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_RESET);
+  vl53_i2c_short_delay();
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_SET);
+  vl53_i2c_short_delay();
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_SET);
+  vl53_i2c_short_delay();
+
+  MX_I2C1_Init();
+  s_need_bus_recover = 0U;
+}
 
 typedef struct
 {
@@ -141,8 +194,19 @@ static HAL_StatusTypeDef vl53_configure_chip(void)
   uint8_t reg_val = 0U;
   uint32_t i;
 
-  if (HAL_I2C_IsDeviceReady(&hi2c1, VL53L0X_I2C_ADDR, 2U, 5U) != HAL_OK)
+  if (s_need_bus_recover != 0U ||
+      hi2c1.State != HAL_I2C_STATE_READY ||
+      __HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) != RESET)
   {
+    vl53_i2c1_recover();
+  }
+
+  if (HAL_I2C_IsDeviceReady(&hi2c1, VL53L0X_I2C_ADDR, 1U, 5U) != HAL_OK)
+  {
+    if (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) != RESET)
+    {
+      s_need_bus_recover = 1U;
+    }
     return HAL_ERROR;
   }
 
@@ -203,15 +267,18 @@ HAL_StatusTypeDef VL53L0X_Init(void)
   (void)memset((void *)&g_vl53l0x, 0, sizeof(g_vl53l0x));
   g_vl53l0x.dist_mm = 8190U;
   g_vl53l0x.filt_mm = 8190U;
-  s_stop_variable   = 0U;
-  s_obs_cnt         = 0U;
-  s_clear_cnt       = 0U;
-  s_last_poll_ms    = HAL_GetTick();
-  s_last_retry_ms   = s_last_poll_ms;
+  s_stop_variable    = 0U;
+  s_obs_cnt          = 0U;
+  s_clear_cnt        = 0U;
+  s_need_bus_recover = 0U;
+  s_last_poll_ms     = HAL_GetTick();
+  s_last_retry_ms    = s_last_poll_ms;
+  s_last_rx_ms       = s_last_poll_ms;
 
   if (vl53_configure_chip() == HAL_OK)
   {
     g_vl53l0x.online = 1U;
+    s_last_rx_ms     = HAL_GetTick();
     return HAL_OK;
   }
 
@@ -233,8 +300,10 @@ void VL53L0X_Update(void)
       if (vl53_configure_chip() == HAL_OK)
       {
         g_vl53l0x.online = 1U;
+        g_vl53l0x.err_count = 0U;
         s_obs_cnt        = 0U;
         s_clear_cnt      = 0U;
+        s_last_rx_ms     = now;
       }
     }
     return;
@@ -257,12 +326,25 @@ void VL53L0X_Update(void)
       g_vl53l0x.dist_mm      = 8190U;
       s_obs_cnt              = 0U;
       s_clear_cnt            = 0U;
+      s_need_bus_recover     = 1U;
     }
     return;
   }
 
   if ((int_st & 0x07U) == 0U)
   {
+    /* 看门狗：连续 450ms 未产生任何新测距帧（如电源跌落导致芯片退回待机），强制重初始化 */
+    if ((uint32_t)(now - s_last_rx_ms) >= VL53_STALL_TIMEOUT_MS)
+    {
+      g_vl53l0x.online       = 0U;
+      g_vl53l0x.valid        = 0U;
+      g_vl53l0x.obstacle_hit = 0U;
+      g_vl53l0x.dist_mm      = 8190U;
+      g_vl53l0x.filt_mm      = 8190U;
+      s_obs_cnt              = 0U;
+      s_clear_cnt            = 0U;
+      s_last_retry_ms        = now - VL53L0X_RETRY_PERIOD_MS;
+    }
     return;
   }
 
@@ -275,17 +357,25 @@ void VL53L0X_Update(void)
 
   g_vl53l0x.err_count = 0U;
   g_vl53l0x.rx_count++;
+  s_last_rx_ms        = now;
 
   if ((raw_mm >= 20U) && (raw_mm <= 1800U))
   {
     g_vl53l0x.valid   = 1U;
     g_vl53l0x.dist_mm = raw_mm;
-    if (g_vl53l0x.filt_mm >= 2000U)
+    if (g_vl53l0x.filt_mm >= 2000U || (raw_mm >= 20U && raw_mm <= VL53L0X_GATE_STOP_MM))
     {
+      /* 超量程切入或障碍物已进入停车阈值：立即跟踪原始距离（仍由连续 2 帧防误触） */
       g_vl53l0x.filt_mm = raw_mm;
+    }
+    else if (raw_mm < g_vl53l0x.filt_mm)
+    {
+      /* 靠近阶段快响应滤波 (3:1)，消除 1500mm->500mm 阶跃的 200ms+ 滞后 */
+      g_vl53l0x.filt_mm = (uint16_t)(((uint32_t)raw_mm * 3U + (uint32_t)g_vl53l0x.filt_mm) / 4U);
     }
     else
     {
+      /* 远离/抬杆阶段维持平滑滤波 */
       g_vl53l0x.filt_mm = (uint16_t)(((uint32_t)raw_mm + (uint32_t)g_vl53l0x.filt_mm) / 2U);
     }
 

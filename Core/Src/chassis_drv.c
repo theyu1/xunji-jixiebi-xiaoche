@@ -466,7 +466,8 @@ void Chassis_DriveRaw4(int32_t fl, int32_t fr, int32_t rl, int32_t rr)
     if (!g_chassis.config_done) return;
     g_chassis.cmd[0] = fl; g_chassis.cmd[1] = fr;
     g_chassis.cmd[2] = rl; g_chassis.cmd[3] = rr;
-    send_pwm_packet(fl, fr, rl, rr);
+    /* 刹车直发同样叠加右前轮补偿，消除点刹瞬间左右制动力不对称引起的车尾甩偏 */
+    send_pwm_packet(fl, apply_fr_trim(fr), rl, rr);
 }
 
 void Chassis_Strafe(int32_t vy)
@@ -521,7 +522,8 @@ void Chassis_ZeroOdo(void)
 
 void Chassis_CalibrateRef(int32_t seg_ticks)
 {
-    if (seg_ticks >= 200 && seg_ticks <= 20000) {
+    /* 仅接受物理合理区间 (默认 5460 的 ±30%: 3800..7100)，防止中途编码器掉帧污染全局里程标尺 */
+    if (seg_ticks >= 3800 && seg_ticks <= 7100) {
         g_chassis.ref_ticks = seg_ticks;
         g_chassis.ref_calibrated = 1U;
     }
