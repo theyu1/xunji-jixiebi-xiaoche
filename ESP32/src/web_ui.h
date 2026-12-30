@@ -395,7 +395,7 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 
   <div class="card">
     <div class="top-row" style="margin-bottom:10px">
-      <div class="sec-title" style="margin:0">NX MCD 数字孪生 (TCP)</div>
+      <div class="sec-title" style="margin:0">NX MCD 数字孪生 (TCP Server)</div>
       <div id="mcdPill" class="pill pill-gray"><span class="dot"></span><span id="mcdState">已关闭</span></div>
     </div>
     <div class="tele-grid">
@@ -409,12 +409,12 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
       </div>
     </div>
     <div class="mcd-row">
-      <input id="mcdIp" class="mcd-input" type="text" placeholder="MCD 服务端 IP (如 192.168.4.2)">
+      <input id="mcdIp" class="mcd-input" type="text" value="192.168.4.1" readonly title="ESP32 TCP 服务端地址（在 NX MCD 中填此 IP）">
       <input id="mcdPort" class="mcd-input mcd-port" type="number" min="1" max="65535" placeholder="5000">
     </div>
     <div class="mcd-row">
-      <button class="mcd-btn" type="button" onclick="saveMcdCfg()">保存并连接</button>
-      <button id="btnMcdToggle" class="mcd-btn sec" type="button" onclick="toggleMcd()">暂停推送</button>
+      <button class="mcd-btn" type="button" onclick="saveMcdCfg()">应用监听端口</button>
+      <button id="btnMcdToggle" class="mcd-btn sec" type="button" onclick="toggleMcd()">停止服务</button>
     </div>
   </div>
 

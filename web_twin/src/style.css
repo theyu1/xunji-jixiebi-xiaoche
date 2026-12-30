@@ -366,6 +366,71 @@ html, body {
   font-size: 11px;
 }
 
+.group-pills {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.group-pill {
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  color: #bae6fd;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-weight: 700;
+}
+
+.pivot-editor {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pivot-row {
+  display: grid;
+  grid-template-columns: 52px 1fr 1fr 1fr;
+  gap: 4px;
+  align-items: center;
+  font-size: 11px;
+}
+.pivot-row span { color: #93c5fd; font-weight: 700; }
+.pivot-row input {
+  width: 100%;
+  background: rgba(2, 6, 23, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #fff;
+  border-radius: 6px;
+  padding: 3px 5px;
+  font-size: 11px;
+  user-select: text;
+}
+
+.slider-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.slider-list label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.slider-list label span {
+  display: flex;
+  justify-content: space-between;
+}
+.slider-list label b { color: #7dd3fc; }
+.slider-list input[type="range"] {
+  width: 100%;
+  accent-color: #38bdf8;
+}
+
 .toast {
   position: fixed;
   left: 50%;

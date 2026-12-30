@@ -38,6 +38,7 @@
         <button data-cam="follow" class="seg-btn cam-btn" type="button">3 跟随</button>
         <button data-cam="arm" class="seg-btn cam-btn" type="button">4 机械臂</button>
       </div>
+      <button id="btnToggleLabels" class="icon-btn" type="button" title="显示/隐藏地面站点标注">站点标注</button>
       <button id="btnToggleHud" class="icon-btn" type="button" title="折叠/展开侧栏">折叠面板</button>
     </div>
   </header>
@@ -174,10 +175,38 @@
         </div>
       </details>
 
-      <details id="jointDetails" class="calib-details">
-        <summary>GLB 关节节点绑定（导入 .glb 后生效）</summary>
-        <div id="jointBindList" class="joint-list">
-          <div class="muted" style="font-size:12px">当前为内置参数化小车，导入 agv.glb 后可在此绑定各关节节点与旋转轴。</div>
+      <details id="jointDetails" class="calib-details" open>
+        <summary>GLB 关节归组与铰链轴心 (Pivot)</summary>
+        <div id="jointCounts" class="group-pills">当前为内置参数化小车</div>
+        <div class="btn-row" style="margin-top:6px">
+          <button id="btnToggleGizmo" class="btn-sm" type="button">显示铰链轴心 Gizmo</button>
+        </div>
+        <div id="pivotEditor" class="pivot-editor"></div>
+      </details>
+
+      <details class="calib-details" open>
+        <summary>手动关节测试滑块</summary>
+        <div class="btn-row" style="margin-top:6px">
+          <button id="btnManualToggle" class="btn-sm" type="button">手动测试：关</button>
+          <button id="btnManualHome" class="btn-sm primary" type="button">归位 (0, 90, 0)</button>
+        </div>
+        <div class="slider-list">
+          <label>
+            <span>底座 Base <b id="lblManBase">0°</b></span>
+            <input id="sldBase" type="range" min="-120" max="120" step="1" value="0" />
+          </label>
+          <label>
+            <span>大臂 Bigarm <b id="lblManBig">90°</b></span>
+            <input id="sldBig" type="range" min="0" max="135" step="1" value="90" />
+          </label>
+          <label>
+            <span>小臂 Smallarm <b id="lblManSmall">0°</b></span>
+            <input id="sldSmall" type="range" min="-90" max="90" step="1" value="0" />
+          </label>
+          <div class="btn-row" style="margin-top:4px">
+            <button id="btnManGripOpen" class="btn-sm active" type="button">夹爪张开 (0)</button>
+            <button id="btnManGripClose" class="btn-sm" type="button">夹爪闭合 (1)</button>
+          </div>
         </div>
       </details>
     </div>

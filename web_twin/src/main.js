@@ -4,7 +4,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 import { buildArena } from './scene/arenaBuilder.js';
 import { buildParametricAgv } from './scene/agvBuilder.js';
-import { probeAndLoadGlb, loadGlbFromFile, scanGlbNodes, disposeObject3D } from './scene/glbLoader.js';
+import { probeAndLoadGlb, loadGlbFromFile, classifyGlbMeshes, disposeObject3D } from './scene/glbLoader.js';
+import { probeAndLoadDxf, loadDxfFromFile, buildDxfTrackGroup } from './scene/dxfLoader.js';
 import { TwinRig } from './twin/twinRig.js';
 import { EspClient } from './twin/espClient.js';
 import { MockSimulator } from './twin/mockSimulator.js';
@@ -115,6 +116,10 @@ let latestTelemetry = mockSim.step(0.016);
 let espNetOk = false;
 let camMode = 'iso';
 
+/* 手动关节测试状态 */
+let manualTestOn = false;
+const manualArm = { base: 0, big: 90, small: 0, grip: 0 };
+
 /* Toast 提示 */
 let toastTimer = null;
 function showToast(msg) {
@@ -203,70 +208,69 @@ function bindCalibEvents() {
   document.getElementById('btnCalReset').addEventListener('click', () => {
     twinRig.resetCalib();
     syncCalibInputs();
+    if (twinRig.groupCounts) renderJointRigUI(twinRig.groupCounts);
     showToast('坐标与缩放标定已重置');
   });
 }
 
-function renderJointBindUI(nodes) {
-  const container = document.getElementById('jointBindList');
-  if (!nodes || nodes.length === 0) {
-    container.innerHTML = '<div class="muted" style="font-size:12px">当前为内置参数化小车，导入 agv.glb 后可在此绑定各关节节点与旋转轴。</div>';
+function renderJointRigUI(counts) {
+  const pillBox = document.getElementById('jointCounts');
+  const pivotBox = document.getElementById('pivotEditor');
+  if (!counts) {
+    pillBox.innerHTML = '当前为内置参数化小车';
+    pivotBox.innerHTML = '';
     return;
   }
-
-  const labels = [
-    ['base', '底座 Base'],
-    ['bigarm', '大臂 Bigarm'],
-    ['smallarm', '小臂 Smallarm'],
-    ['gripperL', '左夹爪 Grip_L'],
-    ['gripperR', '右夹爪 Grip_R'],
+  const names = [
+    ['chassis', '底盘'],
+    ['base', '底座'],
+    ['bigarm', '大臂'],
+    ['smallarm', '小臂'],
+    ['wrist', '腕部'],
+    ['gripperL', '左指'],
+    ['gripperR', '右指'],
   ];
-  const nodeNames = nodes.map((n) => n.name);
-  container.innerHTML = '';
+  pillBox.innerHTML = names
+    .map(([k, label]) => `<span class="group-pill">${label} (${counts[k] || 0}件)</span>`)
+    .join('');
 
-  for (const [key, title] of labels) {
-    const cfg = twinRig.calib.joints[key];
+  const pKeys = [
+    ['base', 'Base'],
+    ['bigarm', 'Big'],
+    ['smallarm', 'Small'],
+    ['wrist', 'Wrist'],
+  ];
+  pivotBox.innerHTML = '';
+  for (const [k, label] of pKeys) {
+    const [px, py, pz] = twinRig.calib.pivots[k];
     const row = document.createElement('div');
-    row.className = 'joint-row';
-    const opts = ['<option value="">--未绑定--</option>']
-      .concat(nodeNames.map((n) => `<option value="${n}"${cfg.node === n ? ' selected' : ''}>${n}</option>`))
-      .join('');
+    row.className = 'pivot-row';
     row.innerHTML = `
-      <div class="joint-row-top"><span>${title}</span><span>轴 / 符号 / 零偏(°)</span></div>
-      <div class="joint-row-grid">
-        <select data-k="${key}" data-f="node">${opts}</select>
-        <select data-k="${key}" data-f="axis">
-          <option value="x"${cfg.axis === 'x' ? ' selected' : ''}>X</option>
-          <option value="y"${cfg.axis === 'y' ? ' selected' : ''}>Y</option>
-          <option value="z"${cfg.axis === 'z' ? ' selected' : ''}>Z</option>
-        </select>
-        <select data-k="${key}" data-f="sign">
-          <option value="1"${Number(cfg.sign) >= 0 ? ' selected' : ''}>+1</option>
-          <option value="-1"${Number(cfg.sign) < 0 ? ' selected' : ''}>-1</option>
-        </select>
-        <input type="number" step="5" value="${cfg.offset}" data-k="${key}" data-f="offset" />
-      </div>
+      <span>${label}</span>
+      <input type="number" step="0.002" value="${px.toFixed(3)}" data-pk="${k}" data-ax="0" title="X(m)" />
+      <input type="number" step="0.002" value="${py.toFixed(3)}" data-pk="${k}" data-ax="1" title="Y(m)" />
+      <input type="number" step="0.002" value="${pz.toFixed(3)}" data-pk="${k}" data-ax="2" title="Z(m)" />
     `;
-    container.appendChild(row);
+    pivotBox.appendChild(row);
   }
-
-  container.querySelectorAll('select, input').forEach((el) => {
-    el.addEventListener('change', (e) => {
-      const k = e.target.dataset.k;
-      const f = e.target.dataset.f;
-      twinRig.calib.joints[k][f] = f === 'offset' || f === 'sign' ? Number(e.target.value) : e.target.value;
+  pivotBox.querySelectorAll('input').forEach((inp) => {
+    inp.addEventListener('change', (e) => {
+      const pk = e.target.dataset.pk;
+      const ax = Number(e.target.dataset.ax);
+      twinRig.calib.pivots[pk][ax] = parseFloat(e.target.value) || 0;
+      twinRig.rebuildPivotPositions();
       twinRig.saveCalib();
     });
   });
 }
 
 function applyCustomAgv(glbScene, label) {
-  const { nodes, autoMap } = scanGlbNodes(glbScene);
-  twinRig.setCustomAgv(glbScene, nodes, autoMap);
-  renderJointBindUI(nodes);
+  const { groups, counts, totalMeshes } = classifyGlbMeshes(glbScene);
+  twinRig.setCustomAgv(glbScene, groups, counts);
+  renderJointRigUI(counts);
   document.getElementById('modelTag').textContent = label;
   document.getElementById('jointDetails').open = true;
-  showToast(`已加载小车模型：${label} (${nodes.length} 节点)`);
+  showToast(`已加载 ${label}（${totalMeshes} 网格已归组）`);
 }
 
 function applyCustomArena(glbScene, label) {
@@ -393,6 +397,13 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === '2') setCamMode('iso');
   else if (e.key === '3') setCamMode('follow');
   else if (e.key === '4') setCamMode('arm');
+});
+
+let labelsVisible = true;
+document.getElementById('btnToggleLabels').addEventListener('click', (e) => {
+  labelsVisible = !labelsVisible;
+  arena.setLabelsVisible(labelsVisible);
+  e.target.textContent = labelsVisible ? '站点标注' : '显示标注';
 });
 
 let hudCollapsed = false;
@@ -522,15 +533,78 @@ document.getElementById('fileArena').addEventListener('change', async (e) => {
 });
 document.getElementById('btnResetModels').addEventListener('click', () => {
   twinRig.restoreParametric();
-  renderJointBindUI([]);
+  renderJointRigUI(null);
   if (customArenaObj) {
     scene.remove(customArenaObj);
     disposeObject3D(customArenaObj);
     customArenaObj = null;
   }
+  arena.setDxfTracks(null);
   arena.root.visible = true;
   document.getElementById('modelTag').textContent = '参数化模型';
   showToast('已恢复默认参数化模型');
+});
+
+/* 铰链 Gizmo 开关与手动关节测试滑块 */
+document.getElementById('btnToggleGizmo').addEventListener('click', (e) => {
+  const next = !twinRig.showGizmos;
+  twinRig.setShowGizmos(next);
+  e.target.classList.toggle('active', next);
+  e.target.textContent = next ? '隐藏铰链轴心 Gizmo' : '显示铰链轴心 Gizmo';
+});
+
+function setManualMode(on) {
+  manualTestOn = !!on;
+  const btn = document.getElementById('btnManualToggle');
+  btn.classList.toggle('active', manualTestOn);
+  btn.textContent = manualTestOn ? '手动测试：开' : '手动测试：关';
+}
+
+function syncManualSliders() {
+  document.getElementById('sldBase').value = manualArm.base;
+  document.getElementById('sldBig').value = manualArm.big;
+  document.getElementById('sldSmall').value = manualArm.small;
+  document.getElementById('lblManBase').textContent = `${manualArm.base}°`;
+  document.getElementById('lblManBig').textContent = `${manualArm.big}°`;
+  document.getElementById('lblManSmall').textContent = `${manualArm.small}°`;
+  document.getElementById('btnManGripOpen').classList.toggle('active', manualArm.grip === 0);
+  document.getElementById('btnManGripClose').classList.toggle('active', manualArm.grip === 1);
+}
+
+document.getElementById('btnManualToggle').addEventListener('click', () => setManualMode(!manualTestOn));
+document.getElementById('btnManualHome').addEventListener('click', () => {
+  manualArm.base = 0;
+  manualArm.big = 90;
+  manualArm.small = 0;
+  manualArm.grip = 0;
+  syncManualSliders();
+  setManualMode(true);
+  showToast('已归位标准初态 (0°, 90°, 0°, 张开)');
+});
+document.getElementById('sldBase').addEventListener('input', (e) => {
+  manualArm.base = Number(e.target.value);
+  setManualMode(true);
+  syncManualSliders();
+});
+document.getElementById('sldBig').addEventListener('input', (e) => {
+  manualArm.big = Number(e.target.value);
+  setManualMode(true);
+  syncManualSliders();
+});
+document.getElementById('sldSmall').addEventListener('input', (e) => {
+  manualArm.small = Number(e.target.value);
+  setManualMode(true);
+  syncManualSliders();
+});
+document.getElementById('btnManGripOpen').addEventListener('click', () => {
+  manualArm.grip = 0;
+  setManualMode(true);
+  syncManualSliders();
+});
+document.getElementById('btnManGripClose').addEventListener('click', () => {
+  manualArm.grip = 1;
+  setManualMode(true);
+  syncManualSliders();
 });
 
 const dropOverlay = document.getElementById('dropOverlay');
@@ -545,11 +619,22 @@ window.addEventListener('drop', async (e) => {
   e.preventDefault();
   dropOverlay.classList.remove('show');
   const file = e.dataTransfer?.files?.[0];
-  if (!file || !/\.(glb|gltf)$/i.test(file.name)) {
-    showToast('请拖入 .glb 或 .gltf 模型文件');
+  if (!file || !/\.(glb|gltf|dxf)$/i.test(file.name)) {
+    showToast('请拖入 .glb、.gltf 或 .dxf 文件');
     return;
   }
   try {
+    if (/\.dxf$/i.test(file.name)) {
+      const text = await loadDxfFromFile(file);
+      const dxfGroup = buildDxfTrackGroup(text, arena.lineMat, arena.makeRibbon);
+      if (dxfGroup) {
+        arena.setDxfTracks(dxfGroup);
+        showToast(`已加载 1:1 DXF 赛道：${file.name}`);
+      } else {
+        showToast('DXF 文件中未检测到有效赛道几何');
+      }
+      return;
+    }
     const obj = await loadGlbFromFile(file);
     if (/arena|field|map|track/i.test(file.name)) {
       applyCustomArena(obj, file.name);
@@ -561,10 +646,21 @@ window.addEventListener('drop', async (e) => {
   }
 });
 
-/* 自动静默探测 public/models/agv.glb 与 arena.glb */
+/* 自动静默探测 public/models/agv.glb、arena.dxf（优先）与 arena.glb */
 async function autoProbeModels() {
   const agvGlb = await probeAndLoadGlb('/models/agv.glb');
   if (agvGlb) applyCustomAgv(agvGlb, 'agv.glb');
+
+  const arenaDxfText = await probeAndLoadDxf('/models/arena.dxf');
+  if (arenaDxfText) {
+    const dxfGroup = buildDxfTrackGroup(arenaDxfText, arena.lineMat, arena.makeRibbon);
+    if (dxfGroup) {
+      arena.setDxfTracks(dxfGroup);
+      showToast('已加载 1:1 DXF 赛道：arena.dxf');
+      return;
+    }
+  }
+
   const arenaGlb = await probeAndLoadGlb('/models/arena.glb');
   if (arenaGlb) applyCustomArena(arenaGlb, 'arena.glb');
 }
@@ -591,24 +687,26 @@ function animate(now) {
   const dt = Math.min(0.05, (now - lastTime) * 0.001);
   lastTime = now;
 
-  if (dataSource === 'mock') {
+  if (dataSource === 'mock' && !manualTestOn) {
     latestTelemetry = mockSim.step(dt);
   }
 
   twinRig.setTargetFromTelemetry(latestTelemetry);
-  twinRig.update(dt);
+  twinRig.update(dt, manualTestOn ? manualArm : null);
 
   const gateClosed =
     dataSource === 'mock'
       ? !!latestTelemetry._mockGateClosed
       : (!!latestTelemetry.gate_paused || (latestTelemetry.vl53_online && latestTelemetry.vl53_mm <= 500));
   arena.updateGate(gateClosed, dt);
+  arena.updateQrColor(Number(latestTelemetry.target_color ?? 1));
   arena.updateBlocks(
     Number(latestTelemetry.car_mode ?? 1),
     Number(latestTelemetry.target_color ?? 1),
     Number(latestTelemetry.state ?? 0),
-    Number(latestTelemetry.mcd_g ?? 0) === 1,
-    paramAgv.carrySlot
+    Number((manualTestOn ? manualArm.grip : latestTelemetry.mcd_g) ?? 0) === 1,
+    twinRig.getGripAnchor(),
+    dt
   );
 
   updateCameraFollow(dt);

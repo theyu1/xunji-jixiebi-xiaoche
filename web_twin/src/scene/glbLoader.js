@@ -7,37 +7,84 @@ const dracoLoader = new DRACOLoader();
 dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
 gltfLoader.setDRACOLoader(dracoLoader);
 
-const JOINT_PATTERNS = {
-  chassis: ['chassis', 'baselink', 'base_link', 'car', 'body'],
-  base: ['base', 'turret', 'yaw', 'rot', 'j1', 'axis1'],
-  bigarm: ['bigarm', 'big_arm', 'lowerarm', 'lower_arm', 'j2', 'axis2'],
-  smallarm: ['smallarm', 'small_arm', 'upperarm', 'upper_arm', 'forearm', 'j3', 'axis3'],
-  gripperL: ['gripper_l', 'grip_l', 'finger_l', 'jaw_l', 'left_grip'],
-  gripperR: ['gripper_r', 'grip_r', 'finger_r', 'jaw_r', 'right_grip'],
-};
+const GROUP_RULES = [
+  { key: 'wheelFL',  re: /^wheel_fl/i },
+  { key: 'wheelFR',  re: /^wheel_fr/i },
+  { key: 'wheelRL',  re: /^wheel_rl/i },
+  { key: 'wheelRR',  re: /^wheel_rr/i },
+  { key: 'gripperL', re: /^(gripper_l|grip_l|finger_l|jaw_l)/i },
+  { key: 'gripperR', re: /^(gripper_r|grip_r|finger_r|jaw_r)/i },
+  { key: 'wrist',    re: /^(wrist|manipulator|ee_|gripper_base)/i },
+  { key: 'smallarm', re: /^(smallarm|small_arm|upper_shank|upperarm|forearm|j3)/i },
+  { key: 'bigarm',   re: /^(bigarm|big_arm|lower_shank|lowerarm|triplate|j2)/i },
+  { key: 'base',     re: /^(base|turret|yaw|rot|j1)(_|$)/i },
+  { key: 'chassis',  re: /^(chassis|baselink|base_link|car|body)/i },
+];
 
-export function scanGlbNodes(sceneRoot) {
-  const nodes = [];
+/**
+ * 扫描 GLB 场景中的所有 Mesh，按名称规则 + 空间包围盒回退归类到 11 个刚体组（含 4 只独立麦轮）。
+ */
+export function classifyGlbMeshes(sceneRoot) {
+  sceneRoot.updateMatrixWorld(true);
+  const groups = {
+    chassis: [],
+    wheelFL: [],
+    wheelFR: [],
+    wheelRL: [],
+    wheelRR: [],
+    base: [],
+    bigarm: [],
+    smallarm: [],
+    wrist: [],
+    gripperL: [],
+    gripperR: [],
+  };
+  const allMeshes = [];
+  const box = new THREE.Box3();
+  const center = new THREE.Vector3();
+
   sceneRoot.traverse((obj) => {
-    if (obj.isMesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = false;
+    if (!obj.isMesh) return;
+    obj.castShadow = true;
+    obj.receiveShadow = false;
+    allMeshes.push(obj);
+
+    const nm = obj.name || (obj.parent ? obj.parent.name : '');
+    let matched = '';
+    for (const rule of GROUP_RULES) {
+      if (rule.re.test(nm)) {
+        matched = rule.key;
+        break;
+      }
     }
-    if (obj.name) {
-      nodes.push({ name: obj.name, obj });
+
+    if (!matched) {
+      /* 空间包围盒回退分类 */
+      box.setFromObject(obj);
+      box.getCenter(center);
+      if (center.y < 0.22) {
+        matched = 'chassis';
+      } else if (center.x >= 0.30) {
+        matched = center.z < -0.01 ? 'gripperL' : 'gripperR';
+      } else if (center.x >= 0.215 && center.y < 0.335) {
+        matched = 'wrist';
+      } else if (center.y >= 0.335 && center.x >= 0.145) {
+        matched = 'smallarm';
+      } else if (center.y >= 0.295) {
+        matched = 'bigarm';
+      } else {
+        matched = 'base';
+      }
     }
+
+    groups[matched].push(obj);
   });
 
-  const autoMap = {};
-  for (const [key, keywords] of Object.entries(JOINT_PATTERNS)) {
-    const found = nodes.find((n) => {
-      const low = n.name.toLowerCase();
-      return keywords.some((kw) => low === kw || low.includes(kw));
-    });
-    autoMap[key] = found ? found.name : '';
+  const counts = {};
+  for (const [k, list] of Object.entries(groups)) {
+    counts[k] = list.length;
   }
-
-  return { nodes, autoMap };
+  return { groups, counts, totalMeshes: allMeshes.length };
 }
 
 export async function probeAndLoadGlb(url) {

@@ -32,8 +32,6 @@ static constexpr uint32_t STM32_OFFLINE_MS    = 1500UL;
 static constexpr size_t   RX_BUF_MAX          = 256;
 
 static constexpr uint32_t MCD_STEP_MS         = 50UL;
-static constexpr uint32_t MCD_RECONNECT_MS    = 2000UL;
-static constexpr int32_t  MCD_CONN_TIMEOUT_MS = 120;
 
 /* ======================== STM32 遥测状态 ======================== */
 struct Stm32Status {
@@ -72,16 +70,16 @@ static Stm32Status       g_stm32;
 static WebServer         g_server(HTTP_PORT);
 static DNSServer         g_dns;
 static Preferences       g_prefs;
+static WiFiServer       *g_mcdServer     = nullptr;
 static WiFiClient        g_mcdClient;
 static McdTwinSolver     g_mcdTwin;
 static Adafruit_NeoPixel g_rgb(RGB_LED_COUNT, RGB_LED_PIN, NEO_GRB + NEO_KHZ800);
 
-static String            g_mcdIp         = "192.168.4.2";
+static String            g_mcdIp         = "192.168.4.1";
 static uint16_t          g_mcdPort       = 5000;
 static bool              g_mcdEnable     = true;
 static uint32_t          g_mcdTxCount    = 0;
 static uint32_t          s_mcdLastStepMs = 0;
-static uint32_t          s_mcdLastConnMs = 0;
 
 static char              s_rx_buf[RX_BUF_MAX];
 static size_t            s_rx_len       = 0;
@@ -193,23 +191,37 @@ static void pollStm32Uart(uint32_t now) {
   }
 }
 
-/* ======================== NX MCD TCP 客户端（20Hz 28B 小端） ======================== */
+/* ======================== NX MCD TCP 服务端（20Hz 28B 小端，供 NX MCD 客户端直连） ======================== */
 static void loadMcdPrefs() {
   g_prefs.begin("mcd", true);
-  g_mcdIp     = g_prefs.getString("ip", "192.168.4.2");
   g_mcdPort   = static_cast<uint16_t>(g_prefs.getUShort("port", 5000));
   g_mcdEnable = g_prefs.getBool("en", true);
   g_prefs.end();
-  if (g_mcdIp.length() == 0) g_mcdIp = "192.168.4.2";
+  g_mcdIp = AP_IP.toString();
   if (g_mcdPort == 0) g_mcdPort = 5000;
 }
 
 static void saveMcdPrefs() {
   g_prefs.begin("mcd", false);
-  g_prefs.putString("ip", g_mcdIp);
   g_prefs.putUShort("port", g_mcdPort);
   g_prefs.putBool("en", g_mcdEnable);
   g_prefs.end();
+}
+
+static void restartMcdServer() {
+  if (g_mcdClient) {
+    g_mcdClient.stop();
+  }
+  if (g_mcdServer != nullptr) {
+    g_mcdServer->stop();
+    delete g_mcdServer;
+    g_mcdServer = nullptr;
+  }
+  if (g_mcdEnable) {
+    g_mcdServer = new WiFiServer(g_mcdPort);
+    g_mcdServer->begin();
+    g_mcdServer->setNoDelay(true);
+  }
 }
 
 static void serviceMcdTcp(uint32_t now) {
@@ -229,27 +241,24 @@ static void serviceMcdTcp(uint32_t now) {
     g_mcdTwin.update(now, in);
   }
 
-  if (!g_mcdEnable) {
-    if (g_mcdClient.connected()) {
+  if (!g_mcdEnable || g_mcdServer == nullptr) {
+    if (g_mcdClient) {
       g_mcdClient.stop();
     }
     return;
   }
 
-  if (!g_mcdClient.connected()) {
-    if ((uint32_t)(now - s_mcdLastConnMs) >= MCD_RECONNECT_MS) {
-      s_mcdLastConnMs = now;
-      IPAddress ip;
-      bool ok = false;
-      if (ip.fromString(g_mcdIp)) {
-        ok = g_mcdClient.connect(ip, g_mcdPort, MCD_CONN_TIMEOUT_MS);
-      } else {
-        ok = g_mcdClient.connect(g_mcdIp.c_str(), g_mcdPort, MCD_CONN_TIMEOUT_MS);
-      }
-      if (ok) {
-        g_mcdClient.setNoDelay(true);
-      }
+  /* 接收新的 NX MCD 客户端连接；若有新连接则无缝替换旧连接，防止仿真重启后被旧句柄卡住 */
+  WiFiClient incoming = g_mcdServer->available();
+  if (incoming) {
+    if (g_mcdClient) {
+      g_mcdClient.stop();
     }
+    g_mcdClient = incoming;
+    g_mcdClient.setNoDelay(true);
+  }
+
+  if (!g_mcdClient || !g_mcdClient.connected()) {
     return;
   }
 
@@ -362,24 +371,14 @@ static void handleApiStatus() {
 }
 
 static void handleApiMcd() {
-  bool needReconn = false;
-  if (g_server.hasArg("ip")) {
-    String ipArg = g_server.arg("ip");
-    ipArg.trim();
-    if (ipArg.length() >= 7 && ipArg.length() <= 39) {
-      if (ipArg != g_mcdIp) {
-        g_mcdIp = ipArg;
-        needReconn = true;
-      }
-    }
-  }
+  bool needRestart = false;
   if (g_server.hasArg("port")) {
     long p = g_server.arg("port").toInt();
     if (p >= 1 && p <= 65535) {
       uint16_t np = static_cast<uint16_t>(p);
       if (np != g_mcdPort) {
         g_mcdPort = np;
-        needReconn = true;
+        needRestart = true;
       }
     }
   }
@@ -388,16 +387,13 @@ static void handleApiMcd() {
     bool newEn = (enArg == "1" || enArg == "true" || enArg == "on");
     if (newEn != g_mcdEnable) {
       g_mcdEnable = newEn;
-      needReconn = true;
+      needRestart = true;
     }
   }
 
   saveMcdPrefs();
-  if (needReconn || !g_mcdEnable) {
-    if (g_mcdClient.connected()) {
-      g_mcdClient.stop();
-    }
-    s_mcdLastConnMs = millis() - MCD_RECONNECT_MS;
+  if (needRestart) {
+    restartMcdServer();
   }
 
   g_server.send(200, "application/json", "{\"ok\":true}");
@@ -487,8 +483,8 @@ void setup() {
   g_server.onNotFound(handleNotFound);
   g_server.begin();
 
-  s_last_ping_ms  = millis() - STM32_PING_MS;
-  s_mcdLastConnMs = millis() - MCD_RECONNECT_MS;
+  restartMcdServer();
+  s_last_ping_ms = millis() - STM32_PING_MS;
 }
 
 void loop() {

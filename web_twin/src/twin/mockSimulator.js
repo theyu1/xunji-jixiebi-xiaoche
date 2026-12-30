@@ -120,6 +120,7 @@ export class MockSimulator {
     this.cp2Phase = 0;
     this.cp2Slot = 0;
     this.cp2Cx = 0;
+    this.cp2YawX10 = 0;
   }
 
   setCarMode(mode) {
@@ -147,10 +148,14 @@ export class MockSimulator {
     const dt = Math.min(0.05, rawDt) * this.speedScale;
     this.stageT += dt;
 
-    /* 底座转角：STM32 符号取反 -> MCD 正值逆时针 */
-    const scanBase = this.carMode === 1 ? 90 : -90;  /* 小车1左扫(+90), 小车2右扫(-90) */
-    const pickBase = this.carMode === 1 ? -90 : 90;  /* 小车1右抓(-90), 小车2左抓(+90) */
-    const dropBase = pickBase;
+    /* 底座转角：+90°=逆时针(车左侧), -90°=顺时针(车右侧)
+     * - CP1 扫码立架：小车1在左侧(+90°)，小车2在右侧(-90°)
+     * - CP2 取料台(-X侧)：小车1朝-Y故在右侧(-90°)，小车2朝+Y故在左侧(+90°)
+     * - CP4 放料台(+X外侧)：小车1朝+Y故在右侧(-90°)，小车2朝-Y故在左侧(+90°)
+     */
+    const scanBase = this.carMode === 1 ? 90 : -90;
+    const pickBase = this.carMode === 1 ? -90 : 90;
+    const dropBase = this.carMode === 1 ? -90 : 90;
 
     const cruiseV = 580; /* mm/s */
     const turnV = 440;
@@ -184,7 +189,7 @@ export class MockSimulator {
         if (Math.abs(this.baseDeg - tgtBase) < 1) this.go(6);
         break;
       case 6: /* CP1_SCAN */
-        if (this.stageT >= 0.9) this.go(7);
+        if (this.stageT >= 1.2) this.go(7);
         break;
       case 7: /* CP1_HOME */
         tgtBase = 0;
@@ -208,38 +213,51 @@ export class MockSimulator {
       case 12: /* CP2_TURN */
         tgtBase = pickBase;
         if (Math.abs(this.baseDeg - tgtBase) < 1) {
-          /* 红=S1(+110mm), 绿=S2(0mm), 蓝=S3(-110mm) */
+          /* 红=S1(-110mm), 绿=S2(0mm), 蓝=S3(+110mm)，小车1/2均与料台槽位严格对齐 */
           this.cp2Slot = this.targetColor;
-          const offBySlot = this.targetColor === 1 ? -110 : (this.targetColor === 3 ? 110 : 0);
-          this.alignGoalMm = this.carMode === 1 ? offBySlot : -offBySlot;
+          this.alignGoalMm = this.targetColor === 1 ? -110 : (this.targetColor === 3 ? 110 : 0);
           this.alignMm = 0;
           this.cp2Phase = 1;
+          this.cp2YawX10 = 0;
           this.go(13);
         }
         break;
-      case 13: /* CP2_ALIGN */
+      case 13: /* CP2_ALIGN */ {
+        const goalCx = this.carMode === 1 ? 360 : 335;
         if (this.stageT < 0.45) {
-          this.cp2Phase = 1;
+          this.cp2Phase = 1; /* 定工位 */
+          this.cp2Cx = goalCx - Math.round((this.alignGoalMm - this.alignMm) * 1.22);
+        } else if (this.stageT < 0.75) {
+          this.cp2Phase = 2; /* 停稳观测 */
+          this.cp2Cx = goalCx - Math.round((this.alignGoalMm - this.alignMm) * 1.22);
         } else {
-          this.cp2Phase = 3;
-          this.alignMm = approach(this.alignMm, this.alignGoalMm, 180 * dt);
+          this.cp2Phase = 3; /* 有界点动 */
+          this.alignMm = approach(this.alignMm, this.alignGoalMm, 190 * dt);
           this.s = S_CP2 + this.alignMm;
-          const errPx = Math.round((this.alignGoalMm - this.alignMm) * 1.2);
-          this.cp2Cx = (this.carMode === 1 ? 360 : 335) - errPx;
-          if (Math.abs(this.alignMm - this.alignGoalMm) < 1 && this.stageT >= 1.2) {
-            this.cp2Phase = 4;
+          const remMm = this.alignGoalMm - this.alignMm;
+          this.cp2Cx = goalCx - Math.round(remMm * 1.22);
+          this.cp2YawX10 = Math.max(-15, Math.min(15, Math.round(remMm * 0.4)));
+          if (Math.abs(remMm) < 1 && this.stageT >= 1.35) {
+            this.cp2Phase = 4; /* 已锁定 */
+            this.cp2Cx = goalCx;
+            this.cp2YawX10 = 0;
             this.subStep = 0;
             this.go(14);
           }
         }
         break;
+      }
       case 14: /* CP2_GRASP */
         if (this.subStep === 0) {
-          this.grip = 0; tgtBig = 52; tgtSmall = 12;
-          if (Math.abs(this.bigDeg - tgtBig) < 1.5) { this.subStep = 1; this.stageT = 0; }
+          this.grip = 0; tgtBig = 54; tgtSmall = 14;
+          if (Math.abs(this.bigDeg - tgtBig) < 1.5 && Math.abs(this.smallDeg - tgtSmall) < 1.5) {
+            this.subStep = 1; this.stageT = 0;
+          }
         } else if (this.subStep === 1) {
-          tgtBig = 36; tgtSmall = 32;
-          if (Math.abs(this.bigDeg - tgtBig) < 1.5) { this.subStep = 2; this.stageT = 0; }
+          tgtBig = 41; tgtSmall = 27;
+          if (Math.abs(this.bigDeg - tgtBig) < 1.5 && Math.abs(this.smallDeg - tgtSmall) < 1.5) {
+            this.subStep = 2; this.stageT = 0;
+          }
         } else if (this.subStep === 2) {
           this.grip = 1;
           if (this.stageT >= 0.35) { this.subStep = 3; this.stageT = 0; }
@@ -255,6 +273,10 @@ export class MockSimulator {
         }
         break;
       case 15: /* DEPART_CP2 */
+        this.cp2Phase = 0;
+        this.cp2Slot = 0;
+        this.cp2Cx = 0;
+        this.cp2YawX10 = 0;
         this.s += cruiseV * dt;
         if (this.s >= S_CP2 + 180) this.go(16);
         break;
@@ -309,19 +331,29 @@ export class MockSimulator {
       case 23: /* BRAKE_CP4 */
         if (this.stageT >= 0.35) { this.subStep = 0; this.go(24); }
         break;
-      case 24: /* CP4_DROP */
+      case 24: /* CP4_DROP: 先悬停台面上方，再下探对准台面中心松爪 */
         if (this.subStep === 0) {
           tgtBase = dropBase;
           if (Math.abs(this.baseDeg - tgtBase) < 1.5) { this.subStep = 1; this.stageT = 0; }
         } else if (this.subStep === 1) {
-          tgtBig = 42; tgtSmall = 26;
-          if (Math.abs(this.bigDeg - tgtBig) < 1.5) { this.subStep = 2; this.stageT = 0; }
+          tgtBig = 54; tgtSmall = 14;
+          if (Math.abs(this.bigDeg - tgtBig) < 1.5 && Math.abs(this.smallDeg - tgtSmall) < 1.5) {
+            this.subStep = 2; this.stageT = 0;
+          }
         } else if (this.subStep === 2) {
-          this.grip = 0;
-          if (this.stageT >= 0.35) { this.subStep = 3; this.stageT = 0; }
+          tgtBig = 41; tgtSmall = 27;
+          if (Math.abs(this.bigDeg - tgtBig) < 1.5 && Math.abs(this.smallDeg - tgtSmall) < 1.5 && this.stageT >= 0.20) {
+            this.subStep = 3; this.stageT = 0;
+          }
         } else if (this.subStep === 3) {
+          this.grip = 0;
+          if (this.stageT >= 0.35) { this.subStep = 4; this.stageT = 0; }
+        } else if (this.subStep === 4) {
+          tgtBig = 65; tgtSmall = 6;
+          if (Math.abs(this.bigDeg - tgtBig) < 1.5) { this.subStep = 5; this.stageT = 0; }
+        } else if (this.subStep === 5) {
           tgtBig = 90; tgtSmall = 0;
-          if (Math.abs(this.bigDeg - 90) < 1.5) { this.subStep = 4; this.stageT = 0; }
+          if (Math.abs(this.bigDeg - 90) < 1.5) { this.subStep = 6; this.stageT = 0; }
         } else {
           tgtBase = 0;
           if (Math.abs(this.baseDeg) < 1.5) this.go(25);
@@ -373,7 +405,7 @@ export class MockSimulator {
       cp2_slot: this.cp2Slot,
       cp2_anchor: this.targetColor,
       cp2_goal_cx: goalCx,
-      cp2_yaw_x10: 0,
+      cp2_yaw_x10: this.cp2YawX10,
       mcd_x: pose.x,
       mcd_y: pose.y,
       mcd_th: pose.th,
