@@ -16,7 +16,7 @@
 /* ======================== 2. 亚博四路底盘驱动 (USART6: PC6/PC7) ======================== */
 #define CHASSIS_MOTOR_TYPE        1U    /* 1 = 520 编码器电机 */
 #define CHASSIS_MOTOR_DEADZONE    1320U /* 驱动板死区 */
-#define CHASSIS_PWM_HW_MAX        1250  /* ±1000‰ 逻辑速度映射到 ±1250 串口 PWM */
+#define CHASSIS_PWM_HW_MAX        1850  /* 原 1250 -> 1850 (1320+1850=3170，保留驱动板安全余量) */
 #define CHASSIS_DUTY_MAX          1000  /* 逻辑速度满量程 ±1000‰ */
 #define CHASSIS_ENC_TIMEOUT_MS    500U  /* 编码器离线判定时间 (ms)，离线自动降级不锁死 */
 
@@ -34,7 +34,7 @@
 #define CHASSIS_FR_TRIM_MAX       360   /* 最大总补偿 (‰) */
 
 /* 斜坡与过零死区保护 */
-#define CHASSIS_SLEW_ACCEL        55    /* 加速斜坡 (‰ / 10ms) */
+#define CHASSIS_SLEW_ACCEL        50    /* 原 55 -> 50：适配高标尺，防麦轮起步瞬间打滑 */
 #define CHASSIS_SLEW_DECEL        110   /* 减速斜坡 (‰ / 10ms) */
 #define CHASSIS_REV_DEAD_TICKS    3U    /* 过零换向死区 30 ms */
 
@@ -48,12 +48,12 @@
 #define TRACK_LEAVE_BOX_SPEED     660   /* 脱离起点黑框直行速度 */
 #define TRACK_LEAVE_BOX_MAX_MS    750U  /* 脱离起点框最长直行保护 */
 #define TRACK_CRUISE_SPEED        560   /* 正常巡航速度 */
-#define TRACK_TURN90_SPEED        460   /* CP1 过 90° 弯专用巡航速度，防止冲过头外漂 */
-#define TRACK_APPROACH_SPEED      360   /* 降低进站速度，留足拉正时间并减小刹车惯量 */
+#define TRACK_TURN90_SPEED        420   /* 原 460 -> 420（实效约 1.35x） */
+#define TRACK_APPROACH_SPEED      300   /* 原 360 -> 300（实效约 1.23x，保压杠精度） */
 #define TRACK_DEPART_SPEED        620   /* 离站脱杠直行速度 */
 #define TRACK_DEPART_MAX_MS       950U  /* 离站最长直行时间 */
 #define TRACK_TURN_SLOWDOWN       460   /* 加大急弯降速力度 */
-#define TRACK_VX_MIN              220   /* 降低弯中前冲速度，靠内轮反转紧扣 300mm 圆弧 */
+#define TRACK_VX_MIN              190   /* 原 220 -> 190（急弯内扣更稳） */
 #define TRACK_TURN_MAX            900   /* 最大转向分量 Wz */
 #define TRACK_INNER_MIN           (-520)/* 急弯内侧反转下限 */
 #define TRACK_LOST_OUTER          680   /* 丢线寻线外侧速度 */
@@ -85,8 +85,8 @@
 
 /* ======================== 3.5 CP2 之后完整地图参数（走中间直道） ======================== */
 #define TRACK_CENTER_SPEED        480   /* 中间直道稳态巡航速度 (‰) */
-#define TRACK_EXIT_TURN_SPEED     400   /* CP3.5 切锁线温和贴边过 Y 岔口与 R300 弯速度 (‰) */
-#define TRACK_EXIT_BIAS_MS        180U  /* 离开 CP3.5 横杠初期最大温和定向引导时长 (ms) */
+#define TRACK_EXIT_TURN_SPEED     370   /* 原 400 -> 370（实效约 1.37x） */
+#define TRACK_EXIT_BIAS_MS        140U  /* 原 180U -> 140U（匹配更高出杠车速） */
 #define TRACK_EXIT_BIAS_VX        300   /* 温和引导前速 (‰，内轮保持正转绝不原地甩尾) */
 #define TRACK_EXIT_BIAS_WZ        220   /* 温和引导转向分量幅值 (‰，vx > wz 确保不反接内轮) */
 #define TRACK_CP3_CONFIRM_FRAMES  3U    /* ST_CP2_TO_CP3 横杠连续确认帧数 (30ms)，过滤三岔口瞬态闪黑 */
@@ -169,7 +169,7 @@
 #define ARM_PICK_EDGE_RETRACT_MM      ARM_PICK_EDGE_RETRACT_CAR1_MM /* 兼容保留 */
 #define ARM_PICK_HOVER_Z_MM       120.0f  /* 越台悬停高度 */
 #define ARM_PICK_MID_Z_MM         80.0f   /* 目标正上方过渡/提起高度 */
-#define ARM_PICK_GRASP_Z_MM       15.0f   /* 夹取高度 (避开白色底座槽，稳夹方块中部) */
+#define ARM_PICK_GRASP_Z_MM       30.0f   /* 夹取高度 (避开白色底座槽，稳夹方块中部) */
 
 /* CP4 放料区卸料坐标 (mm) */
 #define ARM_DROP_ENABLE           1U      /* 1=到达 CP4 放料区自动转向伸臂放料, 0=仅短停后直接去停车位 */
@@ -186,7 +186,7 @@
 /* ======================== 5. CP2停稳采样与有界点动（直盯目标色块自身） ======================== */
 #define QR_SCAN_TIMEOUT_MS              15000U
 #define CP2_SLOTS_SPAN_MM               220    /* S1到S3的中心距 */
-#define CP2_TARGET_CX_CAR1              335    /* 小车1夹爪正对目标块时，目标块自身在画面内的cx */
+#define CP2_TARGET_CX_CAR1              360    /* 小车1夹爪正对目标块时，目标块自身在画面内的cx */
 #define CP2_TARGET_CX_CAR2              335    /* 小车2夹爪正对目标块时，目标块自身在画面内的cx */
 #define CP2_VIS_COMP_SIGN               1      /* 小车2后退时cx增大，前进时cx减小 */
 #define CP2_PITCH_MIN_PX                95     /* 实测单槽像素跨度下限 */
@@ -206,8 +206,8 @@
 #define CP2_QUIET_DELTA_TICKS           2
 #define CP2_MOVE_LIMIT_MM               220    /* 单次位移上限，到达后直接按当前位置补偿抓取不急停 */
 #define CP2_PATH_LIMIT_MM               320    /* 往返累计里程上限，到达后直接抓取不急停 */
-#define CP2_VIS_JOG_SPEED               380    /* 近距微调速度，确保干脆破静摩擦 */
-#define CP2_MOVE_FAST_SPEED             460    /* 跨槽大误差挪车速度 */
+#define CP2_VIS_JOG_SPEED               270    /* 原 380 -> 270（实效 PWM 500，干脆破静摩擦且不冲过） */
+#define CP2_MOVE_FAST_SPEED             330    /* 原 460 -> 330（实效 PWM 610，跨槽稳快） */
 #define CP2_JOG_MIN_MS                  100U   /* 覆盖斜坡爬升时间 */
 #define CP2_JOG_MAX_MS                  380U   /* 单步最大时长 */
 #define CP2_JOG_MAX_MM                  55     /* 单步最大挪车距离 */
@@ -215,7 +215,7 @@
 #define CP2_MAX_NO_PROGRESS             5U
 
 /* 抓取半径是沿车体正侧方向的距离。补偿时按直角三角形求实际臂展。 */
-#define CP2_PICK_RADIUS_CAR1_MM         375.0f
+#define CP2_PICK_RADIUS_CAR1_MM         335.0f
 #define CP2_PICK_RADIUS_CAR2_MM         375.0f
 #define CP2_PICK_YAW_OFF_CAR1_DEG       0.0f
 #define CP2_PICK_YAW_OFF_CAR2_DEG       0.0f

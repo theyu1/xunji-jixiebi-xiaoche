@@ -1,21 +1,25 @@
 # CanMV K230 联机视觉脚本（无板载 LCD 精简防卡顿版）
 # 仅响应 STM32 发来的 CRC16 校验指令帧 (BB 66 mode color token crc16)
+# 回传 16 字节帧: AA 55 mode color token seq status x(i16) y(i16) z(i16) slot(u8) crc16(u16)
 
 # True  = 连接电脑 CanMV IDE 调试看实时画面（已自动限频，不拖垮帧率）
-# False = 脱机保存到开发板 /sdcard/main.py 上车实跑（零显示开销，最高帧率）
-IDE_PREVIEW = True
-# IDE 待机(mode=0)时是否实时预览扫码效果（不发串口，不影响联机）
-IDE_QR_PREVIEW = True
-# IDE 待机时单独测试找色块：改为 1=红 / 2=绿 / 3=蓝；设为 0 则测二维码
+# False = 脱机保存到开发板 /sdcard/main.py 上车实跑（默认，零显示开销，最高帧率）
+IDE_PREVIEW = False
+# IDE 待机(mode=0)时是否实时预览扫码效果（不发串口，不影响联机；脱机默认关闭）
+IDE_QR_PREVIEW = False
+# IDE 待机时单独测试三色定工位：改为 1=红 / 2=绿 / 3=蓝；设为 0 则测二维码
 IDE_TEST_COLOR = 0
 
 CP2_SIDE = "R"  # L=车左侧, R=车右侧；联机时由 STM32 mode 4/5 自动切换
-# 裁剪右边界至 x=420 (40+380)，避开画面右侧的机械臂自身蓝/绿零件
-CP2_ROIS = {"L": (40, 140, 380, 200), "R": (40, 140, 380, 200)}
-# 【现场微调】夹爪正对料箱正中时，该料箱在画面中的参考像素中心 (u, v)
+# 【纯颜色顺序定工位】紧贴物块实际高度带(y=195..300)并裁掉右侧 x>385 的连杆/绿臂/地面蓝杂物！
+CP2_BAND_Y = 195
+CP2_BAND_H = 105
+CP2_SLOT_W = 385
+CP2_SLOT_ROI = (0, CP2_BAND_Y, CP2_SLOT_W, CP2_BAND_H)
+CP2_MIN_BLOB_AREA = 400
+CP2_PAIR_GAP_WIDE_PX = 210  # 仅见2色时：间距>=210px必为左右两端(S1&S3)，否则为相邻两槽
 CP2_REF_CX = {"L": 315, "R": 320}
 CP2_REF_CY = {"L": 245, "R": 245}
-COLOR_ROI = CP2_ROIS[CP2_SIDE]
 
 # 扫码裁剪区：避开右侧机械臂本体，像素量减少约 48%，大幅提升解码帧率
 QR_ROI = (30, 30, 400, 400)
@@ -36,6 +40,7 @@ CONFIRM = 2
 WINDOW = 5
 WINDOW_MS = 1800
 NAMES = ("NONE", "RED", "GREEN", "BLUE")
+SHORT_NAMES = ("?", "R", "G", "B")
 ORDERS = {
     "RED": 1, "R": 1, "1": 1, "红": 1, "红色": 1,
     "GREEN": 2, "G": 2, "2": 2, "绿": 2, "绿色": 2,
@@ -205,115 +210,187 @@ class Scanner:
         return ("OK", raw, color, time.ticks_diff(now, valid[-CONFIRM]))
 
 
-# 料箱四重滤波参数（适配 4x4x4cm 正方体）
-BLOB_MIN_PIXELS = 350
-BLOB_MAX_PIXELS = 65000
-BLOB_MIN_AREA = 400
-BLOB_MIN_RATIO = 0.45
-BLOB_MAX_RATIO = 2.00
+# 料箱四重滤波参数（适配 4x4x4cm 正方体，过滤边缘细条/背景噪点）
+BLOB_MIN_PIXELS = 380
+BLOB_MAX_PIXELS = 35000
+BLOB_MIN_W = 24
+BLOB_MAX_W = 150
+BLOB_MIN_H = 28
+BLOB_MAX_H = 110
+BLOB_MIN_RATIO = 0.42
+BLOB_MAX_RATIO = 1.85
 BLOB_MIN_DENSITY = 0.40
 
+PENS = (None, (255, 70, 50), (60, 255, 60), (70, 165, 255))
 
-def get_candidates(img, col_id):
+
+def find_best_blob(img, col_id, roi):
     thresholds = COLOR_THRESHOLDS.get(col_id)
     if not thresholds:
-        return [], 0
+        return None
     blobs = img.find_blobs(
         thresholds,
-        roi=COLOR_ROI,
+        roi=roi,
         pixels_threshold=BLOB_MIN_PIXELS,
-        area_threshold=BLOB_MIN_AREA,
+        area_threshold=CP2_MIN_BLOB_AREA,
         merge=True,
         margin=6,
     )
-    candidates = []
+    best = None
+    best_px = 0
     if blobs:
         for b in blobs:
             px = b.pixels()
             bw = b.w()
             bh = b.h()
-            if bh == 0:
+            if bh == 0 or (bw * bh) < CP2_MIN_BLOB_AREA:
                 continue
-            ratio = bw / float(bh)
+            if not (BLOB_MIN_W <= bw <= BLOB_MAX_W and BLOB_MIN_H <= bh <= BLOB_MAX_H):
+                continue
             if px > BLOB_MAX_PIXELS:
                 continue
+            ratio = bw / float(bh)
             if not (BLOB_MIN_RATIO <= ratio <= BLOB_MAX_RATIO):
                 continue
             if b.density() < BLOB_MIN_DENSITY:
                 continue
-            candidates.append(b)
-    return candidates, len(blobs or [])
+            if px > best_px:
+                best = b
+                best_px = px
+    return best
 
 
-PENS = (None, (255, 70, 50), (60, 255, 60), (70, 165, 255))
+class SlotDetector:
+    """CP2 纯颜色左右顺序定工位（不依赖固定切框，车停偏也不影响排序：左=1, 中=2, 右=3）"""
 
-# CP2 实时色块跟踪器（输出 dx = u - REF_CX, dy = v - REF_CY, bw = 像素宽）
-TRACK_MIN_W = 24
-TRACK_MAX_W = 180
-TRACK_MIN_H = 24
-TRACK_MAX_H = 180
-TRACK_MIN_PX = 500
-TRACK_MAX_PX = 25000
-TRACK_HIST = 3
-
-
-def _median(vals):
-    s = sorted(vals)
-    return s[len(s) // 2]
-
-
-class ColorTracker:
     def __init__(self):
         self.reset()
 
     def reset(self):
-        self.hist_u = []
-        self.hist_v = []
-        self.hist_w = []
-        self.found = False
+        self.slot = 0
         self.dx = 0
         self.dy = 0
         self.bw = 0
+        self.target_cx = 0
+        self.pitch_px = 0
+        self.anchor_color = 0
+        self.n_det = 0
+        self.method = "NONE"
 
     def step(self, img, target_color, draw=False):
         ref_cx = CP2_REF_CX[CP2_SIDE]
         ref_cy = CP2_REF_CY[CP2_SIDE]
-        good, n = get_candidates(img, target_color)
-        valid = []
-        for b in good:
-            bw, bh, px = b.w(), b.h(), b.pixels()
-            if (TRACK_MIN_W <= bw <= TRACK_MAX_W and
-                TRACK_MIN_H <= bh <= TRACK_MAX_H and
-                TRACK_MIN_PX <= px <= TRACK_MAX_PX):
-                valid.append(b)
+
+        detected = {}
+        for cid in (1, 2, 3):
+            b = find_best_blob(img, cid, CP2_SLOT_ROI)
+            if b is not None:
+                detected[cid] = b
+
+        slots = {}
+        order = sorted(detected.keys(), key=lambda c: detected[c].cx())
+        n_det = len(order)
+        self.n_det = n_det
+        self.pitch_px = 0
+        self.anchor_color = 0
+
+        if n_det == 3:
+            # 1. 三色全检：纯按色块中心横坐标 cx 从左到右排序 -> Slot 1 / 2 / 3（完全不看固定框）
+            slots[order[0]] = 1
+            slots[order[1]] = 2
+            slots[order[2]] = 3
+            cx1 = detected[order[0]].cx()
+            cx3 = detected[order[2]].cx()
+            self.pitch_px = int((cx3 - cx1 + 1) // 2)
+            self.method = "3C"
+        elif n_det == 2:
+            # 2. 双色相对间距排除法（抗车身偏移）：两块间距宽则为 S1+S3（缺中间 S2），否则为相邻两槽
+            c_l, c_r = order[0], order[1]
+            cx_l, cx_r = detected[c_l].cx(), detected[c_r].cx()
+            gap = cx_r - cx_l
+            c_miss = 6 - c_l - c_r
+            if gap >= CP2_PAIR_GAP_WIDE_PX:
+                slots[c_l] = 1
+                slots[c_r] = 3
+                slots[c_miss] = 2
+                self.pitch_px = int((gap + 1) // 2)
+            elif (cx_r + gap) >= 335 or (cx_l + cx_r) * 0.5 < 270.0:
+                # 右侧 x>=335 是白色连杆遮挡区，2色相邻且右邻落入遮挡区时必为缺 S3（绝不误翻成缺 S1）
+                slots[c_l] = 1
+                slots[c_r] = 2
+                slots[c_miss] = 3
+                self.pitch_px = int(gap)
+            else:
+                slots[c_l] = 2
+                slots[c_r] = 3
+                slots[c_miss] = 1
+                self.pitch_px = int(gap)
+            self.method = "2C-EX"
+        elif n_det == 1:
+            # 3. 仅见单色（含阶段1单盯无遮挡锚点色块时）
+            c_only = order[0]
+            cx = detected[c_only].cx()
+            slots[c_only] = 1 if cx < 145 else (3 if cx > 285 else 2)
+            self.method = "1C"
+        else:
+            self.method = "NONE"
+
+        self.slot = slots.get(target_color, 0)
+        slot_to_col = {}
+        for cid, s_idx in slots.items():
+            slot_to_col[s_idx] = cid
+
+        # 为目标工位选定“必须可见的无遮挡锚点色块”：S3盯S2，S2盯S1，S1盯自己；不可见则清0禁止盲锁
+        if self.slot == 3:
+            self.anchor_color = slot_to_col.get(2, 0)
+        elif self.slot == 2:
+            self.anchor_color = slot_to_col.get(1, 0)
+        elif self.slot == 1:
+            self.anchor_color = target_color
+        if self.anchor_color not in detected:
+            self.anchor_color = 0
+
+        if target_color in detected:
+            tb = detected[target_color]
+            self.target_cx = int(tb.cx())
+            self.dx = int(tb.cx() - ref_cx)
+            self.dy = int(tb.cy() - ref_cy)
+            self.bw = int(tb.w())
+        else:
+            self.target_cx = 0
+            self.dx = 0
+            self.dy = 0
+            self.bw = 0
+
+        ord_txt = "-".join(SHORT_NAMES[c] for c in sorted(slots.keys(), key=lambda c: slots[c])) if slots else "---"
+
         if draw:
-            img.draw_rectangle(COLOR_ROI, color=(255, 255, 255), thickness=1)
-            img.draw_line(ref_cx, COLOR_ROI[1], ref_cx, COLOR_ROI[1] + COLOR_ROI[3],
-                          color=(255, 255, 0), thickness=1)
-        if not valid:
-            self.reset()
-            msg = "%s %s" % (NAMES[target_color], ("FILTER %d" % n) if n else "NONE")
-            return [(msg, PENS[target_color])]
-        best = max(valid, key=lambda b: (b.pixels(), -abs(b.cx() - ref_cx)))
-        self.hist_u.append(best.cx())
-        self.hist_v.append(best.cy())
-        self.hist_w.append(best.w())
-        if len(self.hist_u) > TRACK_HIST:
-            self.hist_u.pop(0)
-            self.hist_v.pop(0)
-            self.hist_w.pop(0)
-        u = _median(self.hist_u)
-        v = _median(self.hist_v)
-        w = _median(self.hist_w)
-        self.dx = int(u - ref_cx)
-        self.dy = int(v - ref_cy)
-        self.bw = int(w)
-        self.found = True
-        if draw:
-            img.draw_rectangle(best.rect(), color=PENS[target_color], thickness=2)
-            img.draw_cross(u, v, color=(255, 255, 255), size=8)
-        msg = "%s %s dx=%+d dy=%+d w=%d u=%d" % (NAMES[target_color], CP2_SIDE, self.dx, self.dy, self.bw, u)
-        return [(msg, PENS[target_color])]
+            # 画色块识别区边框 (0..CP2_SLOT_W, 避开右侧绿色机械臂)
+            img.draw_rectangle(CP2_SLOT_ROI, color=(120, 120, 120), thickness=1)
+            for cid, b in detected.items():
+                bx, by, bw, bh = b.rect()
+                s_idx = slots.get(cid, 0)
+                pen = PENS[cid]
+                img.draw_rectangle((bx, by, bw, bh), color=pen, thickness=2)
+                img.draw_cross(b.cx(), b.cy(), color=(255, 255, 255), size=6)
+                tag = "%s S%d" % (SHORT_NAMES[cid], s_idx)
+                ty = by - 20 if by >= 22 else by + 2
+                img.draw_string_advanced(bx, ty, 18, tag, color=pen)
+            if self.target_cx > 0:
+                img.draw_line(self.target_cx, CP2_BAND_Y, self.target_cx, CP2_BAND_Y + CP2_BAND_H,
+                              color=(0, 255, 255), thickness=1)
+            # 左上角高亮显示排序结果、目标工位、当前查询色中心 CX、锚点色与单槽跨度 PITCH
+            img.draw_rectangle((4, 4, 560, 34), color=(0, 0, 0), fill=True)
+            hdr = "ORD:%s TGT:%s->S%d CX:%d ANC:%s P:%d [%s]" % (
+                ord_txt, SHORT_NAMES[target_color], self.slot,
+                self.target_cx, SHORT_NAMES[self.anchor_color], self.pitch_px, self.method)
+            hdr_pen = PENS[target_color] if self.slot else (255, 174, 35)
+            img.draw_string_advanced(10, 9, 18, hdr, color=hdr_pen)
+
+        msg = "ORD:%s TGT:%s->S%d CX:%d ANC:%s P:%d (%s)" % (
+            ord_txt, NAMES[target_color], self.slot,
+            self.target_cx, SHORT_NAMES[self.anchor_color], self.pitch_px, self.method)
+        return [(msg, PENS[target_color] if self.slot else (255, 174, 35))]
 
 
 def crc(data):
@@ -329,10 +406,11 @@ def word(x):
     return bytes((x & 255, (x >> 8) & 255))
 
 
-def packet(mode, color, token, seq, status, xyz):
+def packet(mode, color, token, seq, status, xyz, slot=0):
     d = bytes((mode, color, token, seq, status))
     for x in xyz:
         d += word(x)
+    d += bytes((slot & 255,))
     return b"\xaa\x55" + d + word(crc(d))
 
 
@@ -404,7 +482,7 @@ def status_label(mode, token):
 
 
 def main():
-    global CP2_SIDE, COLOR_ROI
+    global CP2_SIDE
     from media.sensor import Sensor
     from media.media import MediaManager
     from machine import FPIOA, UART
@@ -435,7 +513,7 @@ def main():
     link = Link()
     scan = Scanner()
     reader = Reader()
-    tracker = ColorTracker()
+    detector = SlotDetector()
     prev = None
     last_tx = None
     last_print = None
@@ -451,7 +529,7 @@ def main():
             if cmd != prev:
                 if prev is None or cmd[0] or prev[0]:
                     scan.reset()
-                    tracker.reset()
+                    detector.reset()
                     reader.reset()
                     seq = 0
                     last_tx = None
@@ -466,6 +544,7 @@ def main():
 
             img = cam.snapshot()
             st = 0
+            slot = 0
             xyz = (0, 0, 0)
             lines = []
 
@@ -487,17 +566,18 @@ def main():
                 lines = [(("QR " + state + " " + NAMES[color] + raw_txt + " (" + path + ")"), (255, 230, 85))]
             elif mode in (4, 5):
                 CP2_SIDE = "R" if mode == 4 else "L"
-                COLOR_ROI = CP2_ROIS[CP2_SIDE]
-                lines = tracker.step(img, color, draw=do_show)
-                if tracker.found:
-                    xyz = (tracker.dx, tracker.dy, tracker.bw)
+                lines = detector.step(img, color, draw=do_show)
+                slot = detector.slot
+                if slot in (1, 2, 3):
+                    # 邻居锚点闭环协议：x=当前查询色块 cx(1..430), y=单槽像素跨度 pitch_px, z=锚点色编号(1..3)
+                    xyz = (detector.target_cx, detector.pitch_px, detector.anchor_color)
                     st = 1
             else:
                 label, pen = status_label(mode, token)
                 lines = [(label, pen), ("", (220, 230, 240))]
                 if screen and IDE_TEST_COLOR in (1, 2, 3):
-                    COLOR_ROI = CP2_ROIS[CP2_SIDE]
-                    clines = tracker.step(img, IDE_TEST_COLOR, draw=do_show)
+                    clines = detector.step(img, IDE_TEST_COLOR, draw=do_show)
+                    slot = detector.slot
                     if clines:
                         lines[1] = clines[0]
                 elif screen and IDE_QR_PREVIEW:
@@ -514,19 +594,17 @@ def main():
             tx_period = 50 if mode in (4, 5) else 80
             if mode and (last_tx is None or time.ticks_diff(now, last_tx) >= tx_period):
                 seq = (seq + 1) & 255
-                data = packet(mode, color, token, seq, st, xyz if st else (0, 0, 0))
+                data = packet(mode, color, token, seq, st, xyz if st else (0, 0, 0), slot if st else 0)
                 if port.write(data) != len(data):
                     raise OSError("UART short write")
                 last_tx = now
 
             if do_show:
                 try:
-                    if not mode:
-                        ref_cx = CP2_REF_CX[CP2_SIDE]
+                    if not mode and IDE_TEST_COLOR not in (1, 2, 3):
                         img.draw_rectangle(QR_ROI, color=(80, 200, 255), thickness=1)
-                        img.draw_rectangle(COLOR_ROI, color=(255, 255, 255), thickness=1)
-                        img.draw_line(ref_cx, COLOR_ROI[1], ref_cx, COLOR_ROI[1] + COLOR_ROI[3],
-                                      color=(255, 255, 0), thickness=1)
+                        img.draw_line(0, CP2_BAND_Y, 639, CP2_BAND_Y, color=(120, 120, 120), thickness=1)
+                        img.draw_line(0, CP2_BAND_Y + CP2_BAND_H, 639, CP2_BAND_Y + CP2_BAND_H, color=(120, 120, 120), thickness=1)
                     img.draw_rectangle((0, 396, 640, 84), color=(0, 0, 0), fill=True)
                     for i, (t_lbl, t_pen) in enumerate(lines):
                         if t_lbl:
@@ -541,8 +619,8 @@ def main():
             if dt > dt_max:
                 dt_max = dt
             if last_print is None or time.ticks_diff(now, last_print) >= PRINT_PERIOD_MS:
-                print("m=%d tok=%d st=%d xyz=%s dt=%dms max=%dms | %s" % (
-                    mode, token, st, str(xyz), dt, dt_max,
+                print("m=%d tok=%d st=%d slot=%d xyz=%s dt=%dms max=%dms | %s" % (
+                    mode, token, st, slot, str(xyz), dt, dt_max,
                     " | ".join(t for t, _ in lines if t)))
                 dt_max = 0
                 last_print = now
