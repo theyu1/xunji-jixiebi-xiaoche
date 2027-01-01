@@ -21,8 +21,8 @@ CP2_PAIR_GAP_WIDE_PX = 210  # 仅见2色时：间距>=210px必为左右两端(S1
 CP2_REF_CX = {"L": 315, "R": 320}
 CP2_REF_CY = {"L": 245, "R": 245}
 
-# 扫码裁剪区：避开右侧机械臂本体，像素量减少约 48%，大幅提升解码帧率
-QR_ROI = (30, 30, 400, 400)
+# 扫码识别区：全画面 (640x480)，避免停车或 1 轴微偏导致定位角被裁切
+QR_ROI = (0, 0, 640, 480)
 
 # IDE 预览推流限频(ms)：避免 USB 通道被 640x480 塞爆导致 CanMV IDE 卡顿/未响应
 IDE_SHOW_ACTIVE_MS = 250
@@ -74,13 +74,15 @@ def parse_qr_color(raw):
 
 # 每帧只跑一次 find_qrcodes()：
 # - 非显示帧直接原地(in_place=True)处理 img，零拷贝零堆内存分配，彻底避免 GC 卡顿；
-# - 搜索态漏检 1 帧立刻切下一通道(4 帧扫完一轮)，命中后锁定通道(连续漏检 3 帧才释放)。
+# - 搜索态漏检 1 帧立刻切下一通道(6 帧扫完一轮)，命中后锁定通道(连续漏检 3 帧才释放)。
 SCREEN_BG = [(25, 100, -12, 53, -22, 44)]
+NEUTRAL_BG = [(25, 100, -14, 16, -20, 20)]   # 严格中性白底：红/绿/蓝及黑模块压成纯黑，白底变纯白
+RED_BG = [(15, 100, 18, 127, -20, 100)]      # 兜底黑码红底：红色背景变纯白，黑色码块保留为纯黑
 
 
 class Reader:
     def __init__(self):
-        self.modes = ["RAW", "BLUE", "RED", "WHITE"]
+        self.modes = ["RAW", "GREEN", "NEUTRAL", "RED", "WHITE", "RED_BG"]
         self.use_roi = True
         self.reset()
 
@@ -90,7 +92,7 @@ class Reader:
         self.locked = False
 
     def _find(self, frame):
-        if self.use_roi:
+        if self.use_roi and QR_ROI != (0, 0, 640, 480):
             try:
                 return frame.find_qrcodes(roi=QR_ROI)
             except TypeError:
@@ -107,10 +109,14 @@ class Reader:
             codes = self._find(img)
         elif in_place:
             try:
-                if method == "BLUE":
-                    img.b_and((0, 0, 255))
+                if method == "GREEN":
+                    img.b_and((0, 255, 0))
+                elif method == "NEUTRAL":
+                    img.binary(NEUTRAL_BG)
                 elif method == "RED":
                     img.b_and((255, 0, 0))
+                elif method == "RED_BG":
+                    img.binary(RED_BG)
                 else:
                     img.binary(SCREEN_BG)
                 codes = self._find(img)
@@ -122,7 +128,7 @@ class Reader:
         else:
             alt = None
             try:
-                if self.use_roi:
+                if self.use_roi and QR_ROI != (0, 0, 640, 480):
                     try:
                         alt = img.copy(roi=QR_ROI)
                         roi_copied = True
@@ -133,10 +139,14 @@ class Reader:
                 else:
                     alt = img.copy()
                     roi_copied = False
-                if method == "BLUE":
-                    alt.b_and((0, 0, 255))
+                if method == "GREEN":
+                    alt.b_and((0, 255, 0))
+                elif method == "NEUTRAL":
+                    alt.binary(NEUTRAL_BG)
                 elif method == "RED":
                     alt.b_and((255, 0, 0))
+                elif method == "RED_BG":
+                    alt.binary(RED_BG)
                 else:
                     alt.binary(SCREEN_BG)
                 codes = alt.find_qrcodes() if roi_copied else self._find(alt)
@@ -602,7 +612,8 @@ def main():
             if do_show:
                 try:
                     if not mode and IDE_TEST_COLOR not in (1, 2, 3):
-                        img.draw_rectangle(QR_ROI, color=(80, 200, 255), thickness=1)
+                        qr_box = (0, 0, 639, 479) if QR_ROI == (0, 0, 640, 480) else QR_ROI
+                        img.draw_rectangle(qr_box, color=(80, 200, 255), thickness=1)
                         img.draw_line(0, CP2_BAND_Y, 639, CP2_BAND_Y, color=(120, 120, 120), thickness=1)
                         img.draw_line(0, CP2_BAND_Y + CP2_BAND_H, 639, CP2_BAND_Y + CP2_BAND_H, color=(120, 120, 120), thickness=1)
                     img.draw_rectangle((0, 396, 640, 84), color=(0, 0, 0), fill=True)

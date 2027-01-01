@@ -32,6 +32,7 @@ static int32_t  s_phase_dist_ticks, s_phase_yaw_ticks, s_post_event_ticks, s_tur
 
 /* CP2->CP3 / 中间直道 / CP3.5 / 放料入库 阶段上下文 */
 static uint8_t  s_turn90_done, s_ymerge_done, s_cp3_armed, s_passed_gate, s_mid_fork_cnt;
+static uint8_t  s_obs_arm_lifted;
 static uint32_t s_turn90_at, s_ymerge_at, s_center_drive_ms, s_cp3_fork_ms;
 static uint32_t s_mid_fork_ms, s_post_gate_ms, s_depart_cp3_ms;
 static int32_t  s_cp3_align_ms, s_post_gate_ticks;
@@ -128,6 +129,9 @@ static void enter_state(Agv_State_t next, uint32_t now)
         g_agv.cp2_goal_cx = (int16_t)((g_agv.car_mode == AGV_CAR_2) ? CP2_TARGET_CX_CAR2 : CP2_TARGET_CX_CAR1);
         g_agv.cp2_yaw_x10 = 0;
     }
+    if (next == ST_BOOT || next == ST_WAIT_START || next == ST_ESTOP) {
+        s_obs_arm_lifted = 0U;
+    }
     if (next == ST_DEPART_CP3) {
         s_depart_cp3_ms = 0U;
     }
@@ -144,6 +148,31 @@ static void enter_state(Agv_State_t next, uint32_t now)
         g_agv.gate_paused = 0U;
     }
     Vision_SetIdleToken(token_of_state(next));
+}
+
+static void obs_arm_lift_on_stop(uint32_t now)
+{
+    if (!s_obs_arm_lifted && g_arm.ready && g_agv.state != ST_ESTOP) {
+        if (ArmDrv_MoveCyl(0.0f, 266.0f, 140.0f + ARM_OBSTACLE_LIFT_MM,
+                           ARM_PICK_VEL_RPM, ARM_PICK_ACC, now)) {
+            s_obs_arm_lifted = 1U;
+        }
+    }
+}
+
+static void obs_arm_restore_on_resume(uint32_t now)
+{
+    if (s_obs_arm_lifted != 0U) {
+        s_obs_arm_lifted = 0U;
+#if ARM_OBSTACLE_RESTORE_ON_RESUME
+        if (g_arm.ready && g_agv.state != ST_ESTOP) {
+            (void)ArmDrv_MoveCyl(0.0f, 266.0f, 140.0f,
+                                 ARM_PICK_VEL_RPM, ARM_PICK_ACC, now);
+        }
+#else
+        (void)now;
+#endif
+    }
 }
 
 static uint8_t service_brake_ms(uint32_t now, uint32_t settle_ms)
@@ -744,6 +773,7 @@ void AgvApp_TriggerRemoteReset(void)
     Chassis_Stop();
     ArmDrv_EmergencyStop();
     Vision_SetMode(0U, 0U, now);
+    s_obs_arm_lifted = 0U;
     if (s_reset_pending == 0U) {
         s_reset_pending = 1U;
         s_reset_at      = now;
@@ -757,6 +787,7 @@ void AgvApp_Init(void)
     g_agv_mode_cmd      = 0U;
     g_agv_start_cmd     = 0U;
     s_cp1_odo_valid     = 0U;
+    s_obs_arm_lifted    = 0U;
     s_estop_req         = 0U;
     s_estop_cnt         = 0U;
     s_reset_pending     = 0U;
@@ -1081,9 +1112,11 @@ void AgvApp_Step10ms(uint32_t now)
         if (s_cp3_armed && VL53L0X_IsObstacleDetected()) {
             g_agv.gate_paused = 1U;
             Chassis_Stop();
+            obs_arm_lift_on_stop(now);
             break;
         } else if (g_agv.gate_paused) {
             g_agv.gate_paused = 0U;
+            obs_arm_restore_on_resume(now);
             LineDrv_ResetPid();
         }
 
@@ -1173,9 +1206,11 @@ void AgvApp_Step10ms(uint32_t now)
         if (VL53L0X_IsObstacleDetected()) {
             g_agv.gate_paused = 1U;
             Chassis_Stop();
+            obs_arm_lift_on_stop(now);
             break;
         } else if (g_agv.gate_paused) {
             g_agv.gate_paused = 0U;
+            obs_arm_restore_on_resume(now);
         }
         s_depart_cp3_ms += AGV_LOOP_MS;
         if (g_line.is_single_line) s_cnt_a++;
@@ -1204,9 +1239,11 @@ void AgvApp_Step10ms(uint32_t now)
         if (obs_armed && VL53L0X_IsObstacleDetected()) {
             g_agv.gate_paused = 1U;
             Chassis_Stop();
+            obs_arm_lift_on_stop(now);
             break;
         } else if (g_agv.gate_paused) {
             g_agv.gate_paused = 0U;
+            obs_arm_restore_on_resume(now);
             s_passed_gate     = 1U;
             s_post_gate_ms    = now;
             s_post_gate_ticks = 0;

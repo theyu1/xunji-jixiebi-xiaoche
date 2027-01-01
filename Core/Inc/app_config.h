@@ -178,6 +178,10 @@
 #define ARM_DROP_HOVER_Z_MM       120.0f  /* 放料悬停/抬起高度 */
 #define ARM_DROP_Z_MM             25.0f   /* 放料释放高度 */
 
+/* 避障停车机械臂抬升参数 */
+#define ARM_OBSTACLE_LIFT_MM            60.0f  /* 避障停车时夹爪 Z 轴抬升高度 (mm) */
+#define ARM_OBSTACLE_RESTORE_ON_RESUME  0U     /* 1=障碍解除恢复行驶时降回原高度, 0=保持抬升至下一动作 */
+
 /* SG90 夹爪舵机角度与步进 */
 #define GRIP_OPEN_DEG             90U
 #define GRIP_CLOSE_DEG            25U     /* 夹爪抓紧角度 (由 28° 收紧至 25°) */
