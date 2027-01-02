@@ -11,13 +11,13 @@ IDE_QR_PREVIEW = False
 IDE_TEST_COLOR = 0
 
 CP2_SIDE = "R"  # L=车左侧, R=车右侧；联机时由 STM32 mode 4/5 自动切换
-# 【纯颜色顺序定工位】紧贴物块实际高度带(y=195..300)并裁掉右侧 x>385 的连杆/绿臂/地面蓝杂物！
+# 【纯颜色顺序定工位】紧贴物块实际高度带(y=195..300)，全宽 640 避免右侧色块被截断导致退化为 2C-EX
 CP2_BAND_Y = 195
 CP2_BAND_H = 105
-CP2_SLOT_W = 385
+CP2_SLOT_W = 640
 CP2_SLOT_ROI = (0, CP2_BAND_Y, CP2_SLOT_W, CP2_BAND_H)
 CP2_MIN_BLOB_AREA = 400
-CP2_PAIR_GAP_WIDE_PX = 210  # 仅见2色时：间距>=210px必为左右两端(S1&S3)，否则为相邻两槽
+CP2_PAIR_GAP_WIDE_PX = 240  # 实测相邻槽距约172~175px、两端约346px：间距>=240px判为两端(S1&S3)
 CP2_REF_CX = {"L": 315, "R": 320}
 CP2_REF_CY = {"L": 245, "R": 245}
 
@@ -324,8 +324,8 @@ class SlotDetector:
                 slots[c_r] = 3
                 slots[c_miss] = 2
                 self.pitch_px = int((gap + 1) // 2)
-            elif (cx_r + gap) >= 335 or (cx_l + cx_r) * 0.5 < 270.0:
-                # 右侧 x>=335 是白色连杆遮挡区，2色相邻且右邻落入遮挡区时必为缺 S3（绝不误翻成缺 S1）
+            elif (cx_r + gap) >= CP2_SLOT_W or (cx_l + cx_r) * 0.5 < (CP2_SLOT_W * 0.5):
+                # 仅见2色相邻：若两色中点偏左或向右外推越界，判为 S1+S2（缺 S3）；否则判为 S2+S3（缺 S1）
                 slots[c_l] = 1
                 slots[c_r] = 2
                 slots[c_miss] = 3
@@ -337,10 +337,10 @@ class SlotDetector:
                 self.pitch_px = int(gap)
             self.method = "2C-EX"
         elif n_det == 1:
-            # 3. 仅见单色（含阶段1单盯无遮挡锚点色块时）
+            # 3. 仅见单色（按 CP2_SLOT_W 三等分判定 S1 / S2 / S3）
             c_only = order[0]
             cx = detected[c_only].cx()
-            slots[c_only] = 1 if cx < 145 else (3 if cx > 285 else 2)
+            slots[c_only] = 1 if cx < (CP2_SLOT_W // 3) else (3 if cx > ((CP2_SLOT_W * 2) // 3) else 2)
             self.method = "1C"
         else:
             self.method = "NONE"
@@ -375,8 +375,9 @@ class SlotDetector:
         ord_txt = "-".join(SHORT_NAMES[c] for c in sorted(slots.keys(), key=lambda c: slots[c])) if slots else "---"
 
         if draw:
-            # 画色块识别区边框 (0..CP2_SLOT_W, 避开右侧绿色机械臂)
-            img.draw_rectangle(CP2_SLOT_ROI, color=(120, 120, 120), thickness=1)
+            # 画色块识别区边框 (0..CP2_SLOT_W，右边界限幅 639 防绘制越界)
+            slot_box = (CP2_SLOT_ROI[0], CP2_SLOT_ROI[1], min(CP2_SLOT_ROI[2], 639), CP2_SLOT_ROI[3])
+            img.draw_rectangle(slot_box, color=(120, 120, 120), thickness=1)
             for cid, b in detected.items():
                 bx, by, bw, bh = b.rect()
                 s_idx = slots.get(cid, 0)
@@ -535,111 +536,120 @@ def main():
         while True:
             os.exitpoint()
             t0 = time.ticks_ms()
-            cmd = link.poll(port, t0)
-            if cmd != prev:
-                if prev is None or cmd[0] or prev[0]:
-                    scan.reset()
-                    detector.reset()
-                    reader.reset()
-                    seq = 0
-                    last_tx = None
-                    if cmd[0]:
-                        # 刚切进识别模式时丢弃 1 帧旧缓冲，避开机械臂刚停稳前的运动模糊
-                        cam.snapshot()
-                prev = cmd
+            try:
+                cmd = link.poll(port, t0)
+                if cmd != prev:
+                    if prev is None or cmd[0] or prev[0]:
+                        scan.reset()
+                        detector.reset()
+                        reader.reset()
+                        seq = 0
+                        last_tx = None
+                        if cmd[0]:
+                            # 刚切进识别模式时丢弃 1 帧旧缓冲，避开机械臂刚停稳前的运动模糊
+                            cam.snapshot()
+                    prev = cmd
 
-            mode, color, token = cmd
-            show_period = IDE_SHOW_ACTIVE_MS if mode else IDE_SHOW_IDLE_MS
-            do_show = screen and (last_show is None or time.ticks_diff(t0, last_show) >= show_period)
+                mode, color, token = cmd
+                show_period = IDE_SHOW_ACTIVE_MS if mode else IDE_SHOW_IDLE_MS
+                do_show = screen and (last_show is None or time.ticks_diff(t0, last_show) >= show_period)
 
-            img = cam.snapshot()
-            st = 0
-            slot = 0
-            xyz = (0, 0, 0)
-            lines = []
+                img = cam.snapshot()
+                st = 0
+                slot = 0
+                xyz = (0, 0, 0)
+                lines = []
 
-            if mode in (1, 2):
-                if scan.locked_color:
-                    # 本轮 CP1 已确认锁定，不再重复耗 CPU 解码，持续稳发确认帧直到 STM32 切出
-                    state, raw, color = "LOCK", scan.locked_raw, scan.locked_color
-                    path = "HOLD"
-                    st = 1
-                else:
-                    codes, path, ox, oy = reader.read(img, in_place=(not do_show))
-                    state, raw, color, _ = scan.step(codes, time.ticks_ms(), latch=True)
-                    st = 1 if color else 0
-                    if do_show:
-                        for q in codes:
-                            qx, qy, qw, qh = q.rect()
-                            img.draw_rectangle((qx + ox, qy + oy, qw, qh), color=(80, 255, 120), thickness=2)
-                raw_txt = (" [%s]" % raw) if raw else ""
-                lines = [(("QR " + state + " " + NAMES[color] + raw_txt + " (" + path + ")"), (255, 230, 85))]
-            elif mode in (4, 5):
-                CP2_SIDE = "R" if mode == 4 else "L"
-                lines = detector.step(img, color, draw=do_show)
-                slot = detector.slot
-                if slot in (1, 2, 3):
-                    # 邻居锚点闭环协议：x=当前查询色块 cx(1..430), y=单槽像素跨度 pitch_px, z=锚点色编号(1..3)
-                    xyz = (detector.target_cx, detector.pitch_px, detector.anchor_color)
-                    st = 1
-            else:
-                label, pen = status_label(mode, token)
-                lines = [(label, pen), ("", (220, 230, 240))]
-                if screen and IDE_TEST_COLOR in (1, 2, 3):
-                    clines = detector.step(img, IDE_TEST_COLOR, draw=do_show)
-                    slot = detector.slot
-                    if clines:
-                        lines[1] = clines[0]
-                elif screen and IDE_QR_PREVIEW:
-                    codes, path, ox, oy = reader.read(img, in_place=(not do_show))
-                    state, raw, qcol, _ = scan.step(codes, time.ticks_ms(), latch=False)
-                    if do_show:
-                        for q in codes:
-                            qx, qy, qw, qh = q.rect()
-                            img.draw_rectangle((qx + ox, qy + oy, qw, qh), color=(80, 255, 120), thickness=2)
+                if mode in (1, 2):
+                    if scan.locked_color:
+                        # 本轮 CP1 已确认锁定，不再重复耗 CPU 解码，持续稳发确认帧直到 STM32 切出
+                        state, raw, color = "LOCK", scan.locked_raw, scan.locked_color
+                        path = "HOLD"
+                        st = 1
+                    else:
+                        codes, path, ox, oy = reader.read(img, in_place=(not do_show))
+                        state, raw, color, _ = scan.step(codes, time.ticks_ms(), latch=True)
+                        st = 1 if color else 0
+                        if do_show:
+                            for q in codes:
+                                qx, qy, qw, qh = q.rect()
+                                img.draw_rectangle((qx + ox, qy + oy, qw, qh), color=(80, 255, 120), thickness=2)
                     raw_txt = (" [%s]" % raw) if raw else ""
-                    lines[1] = (("QR-TEST " + state + " " + NAMES[qcol] + raw_txt + " (" + path + ")"), (255, 230, 85))
+                    lines = [(("QR " + state + " " + NAMES[color] + raw_txt + " (" + path + ")"), (255, 230, 85))]
+                elif mode in (4, 5):
+                    CP2_SIDE = "R" if mode == 4 else "L"
+                    lines = detector.step(img, color, draw=do_show)
+                    slot = detector.slot
+                    if slot in (1, 2, 3):
+                        # 邻居锚点闭环协议：x=当前查询色块 cx(1..639), y=单槽像素跨度 pitch_px, z=锚点色编号(1..3)
+                        xyz = (detector.target_cx, detector.pitch_px, detector.anchor_color)
+                        st = 1
+                else:
+                    label, pen = status_label(mode, token)
+                    lines = [(label, pen), ("", (220, 230, 240))]
+                    if screen and IDE_TEST_COLOR in (1, 2, 3):
+                        clines = detector.step(img, IDE_TEST_COLOR, draw=do_show)
+                        slot = detector.slot
+                        if clines:
+                            lines[1] = clines[0]
+                    elif screen and IDE_QR_PREVIEW:
+                        codes, path, ox, oy = reader.read(img, in_place=(not do_show))
+                        state, raw, qcol, _ = scan.step(codes, time.ticks_ms(), latch=False)
+                        if do_show:
+                            for q in codes:
+                                qx, qy, qw, qh = q.rect()
+                                img.draw_rectangle((qx + ox, qy + oy, qw, qh), color=(80, 255, 120), thickness=2)
+                        raw_txt = (" [%s]" % raw) if raw else ""
+                        lines[1] = (("QR-TEST " + state + " " + NAMES[qcol] + raw_txt + " (" + path + ")"), (255, 230, 85))
 
-            now = time.ticks_ms()
-            tx_period = 50 if mode in (4, 5) else 80
-            if mode and (last_tx is None or time.ticks_diff(now, last_tx) >= tx_period):
-                seq = (seq + 1) & 255
-                data = packet(mode, color, token, seq, st, xyz if st else (0, 0, 0), slot if st else 0)
-                if port.write(data) != len(data):
-                    raise OSError("UART short write")
-                last_tx = now
+                now = time.ticks_ms()
+                tx_period = 50 if mode in (4, 5) else 80
+                if mode and (last_tx is None or time.ticks_diff(now, last_tx) >= tx_period):
+                    seq = (seq + 1) & 255
+                    data = packet(mode, color, token, seq, st, xyz if st else (0, 0, 0), slot if st else 0)
+                    written = port.write(data)
+                    if written != len(data):
+                        print("[UART] short write:", written, "/", len(data))
+                    else:
+                        last_tx = now
 
-            if do_show:
-                try:
-                    if not mode and IDE_TEST_COLOR not in (1, 2, 3):
-                        qr_box = (0, 0, 639, 479) if QR_ROI == (0, 0, 640, 480) else QR_ROI
-                        img.draw_rectangle(qr_box, color=(80, 200, 255), thickness=1)
-                        img.draw_line(0, CP2_BAND_Y, 639, CP2_BAND_Y, color=(120, 120, 120), thickness=1)
-                        img.draw_line(0, CP2_BAND_Y + CP2_BAND_H, 639, CP2_BAND_Y + CP2_BAND_H, color=(120, 120, 120), thickness=1)
-                    img.draw_rectangle((0, 396, 640, 84), color=(0, 0, 0), fill=True)
-                    for i, (t_lbl, t_pen) in enumerate(lines):
-                        if t_lbl:
-                            img.draw_string_advanced(6, 400 + 30 * i, 20, t_lbl, color=t_pen)
-                    Display.show_image(img)
-                    last_show = now
-                except Exception as exc:
-                    screen = False
-                    print("IDE display disabled:", repr(exc))
+                if do_show:
+                    try:
+                        if not mode and IDE_TEST_COLOR not in (1, 2, 3):
+                            qr_box = (0, 0, 639, 479) if QR_ROI == (0, 0, 640, 480) else QR_ROI
+                            img.draw_rectangle(qr_box, color=(80, 200, 255), thickness=1)
+                            img.draw_line(0, CP2_BAND_Y, 639, CP2_BAND_Y, color=(120, 120, 120), thickness=1)
+                            img.draw_line(0, CP2_BAND_Y + CP2_BAND_H, 639, CP2_BAND_Y + CP2_BAND_H, color=(120, 120, 120), thickness=1)
+                        img.draw_rectangle((0, 396, 640, 84), color=(0, 0, 0), fill=True)
+                        for i, (t_lbl, t_pen) in enumerate(lines):
+                            if t_lbl:
+                                img.draw_string_advanced(6, 400 + 30 * i, 20, t_lbl, color=t_pen)
+                        Display.show_image(img)
+                        last_show = now
+                    except Exception as exc:
+                        screen = False
+                        print("IDE display disabled:", repr(exc))
 
-            dt = time.ticks_diff(time.ticks_ms(), t0)
-            if dt > dt_max:
-                dt_max = dt
-            if last_print is None or time.ticks_diff(now, last_print) >= PRINT_PERIOD_MS:
-                print("m=%d tok=%d st=%d slot=%d xyz=%s dt=%dms max=%dms | %s" % (
-                    mode, token, st, slot, str(xyz), dt, dt_max,
-                    " | ".join(t for t, _ in lines if t)))
-                dt_max = 0
-                last_print = now
-                if hasattr(gc, "mem_free") and gc.mem_free() < 262144:
-                    gc.collect()
-            if not mode:
-                # 待机时留 10ms 给 USB/IDE 处理停止与断开命令，避免 IDE 点停止卡死
-                time.sleep_ms(10)
+                dt = time.ticks_diff(time.ticks_ms(), t0)
+                if dt > dt_max:
+                    dt_max = dt
+                if last_print is None or time.ticks_diff(now, last_print) >= PRINT_PERIOD_MS:
+                    print("m=%d tok=%d st=%d slot=%d xyz=%s dt=%dms max=%dms | %s" % (
+                        mode, token, st, slot, str(xyz), dt, dt_max,
+                        " | ".join(t for t, _ in lines if t)))
+                    dt_max = 0
+                    last_print = now
+                    if hasattr(gc, "mem_free") and gc.mem_free() < 262144:
+                        gc.collect()
+                if not mode:
+                    # 待机时留 10ms 给 USB/IDE 处理停止与断开命令，避免 IDE 点停止卡死
+                    time.sleep_ms(10)
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except Exception as exc:
+                print("[LOOP] recovered error:", repr(exc))
+                gc.collect()
+                time.sleep_ms(20)
     finally:
         try:
             cam.stop()
